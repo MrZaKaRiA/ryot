@@ -1,65 +1,120 @@
-# Website billing
+# Website
+
+Route modules connect React Router to the website’s account, billing, contact, marketing, and support features.
+Paddle and Polar webhook adapters verify the request and translate it into a billing event.
+The billing service owns fulfillment, renewal, and revocation. The website calls the instance
+admin API through `@ryot-io/instance-contract`.
+
+Billing events are keyed by provider and event ID. A PostgreSQL advisory lock serializes processing
+per customer. The website checkpoints provisioned resources and enrollment email progress so a
+provider retry can resume after a failure. For Cloud enrollment, the website saves the request ID
+before contacting the instance. The instance commits the user, sign-in identity and replay receipt
+together. If a cancellation follows an interrupted enrollment, the instance disables the existing
+account or records that the request ID can never create one. A signed cancellation can settle a
+matching pending event during a payment provider outage once the instance confirms revocation.
+Pending email data is encrypted with a key derived from
+`SERVER_ADMIN_ACCESS_TOKEN` and cleared after delivery. Changing that token invalidates active website
+and support admin sessions and prevents decryption of pending billing and deletion emails.
+
+Support tickets live on the website. Customers sign in to open and answer tickets at `/support`. The
+support admin unlocks `/admin` with `SERVER_ADMIN_ACCESS_TOKEN`. Customers select Cloud, self-hosted
+or general when opening a ticket. The form defaults to the only product in their purchase history,
+or general otherwise. Notification emails contain a ticket number and a link. Subjects and messages
+stay on the website. Closed tickets disappear after 90 days. Cleanup runs at startup and hourly.
+Reopening stops expiry until the next close.
 
 ## Independent purchases
 
 Each customer can hold one open Cloud plan and one open self-hosted Pro purchase. Checkout uses the
 customer's preferred provider. A subscription is identified by its provider and subscription ID.
-Lifetime sales use the Paddle transaction ID or Polar order ID. A reviewed lifetime grant for
-Cloud or self-hosted Pro has no payment details. Keep the existing Cloud user or Pro key when
-recording a manually issued purchase.
+Lifetime sales use the Paddle transaction ID or Polar order ID. Reviewed lifetime grants for both
+products have no payment details. Checkout reuses an unpaid session for the same product.
 
-The website serializes checkout, fulfillment and Pro key replacement for each customer. Reopening
-checkout for the same product reuses the existing Paddle transaction or Polar session. Changing
-plans updates that checkout. A payment awaiting confirmation holds the product until fulfillment.
-A canceled Paddle transaction or an expired or failed Polar checkout can be replaced.
+Startup applies migrations before serving requests and starts reconciliation. Every six hours
+the website retries pending events and refreshes subscriptions from Paddle and
+Polar. Subscription webhooks use the same provider lookup. A scheduled cancellation keeps access
+through the provider's end date. Check provider read and cancellation permissions before rollout.
 
-At startup the website applies migrations before accepting requests. It retries unfinished work
-and refreshes linked open subscriptions at startup and every six hours. Paused, past-due and unpaid
-subscriptions keep their product slot with access disabled. The next refresh can restore access if
-a recovery webhook was missed. Scheduled cancellations retain access through the provider's end
-date. Terminal cancellations release the slot.
+## Website analytics
 
-When the provider lookup fails, a signed Paddle cancellation or Polar revocation can suspend
-access for an already linked subscription. The provider customer and subscription must match,
-and the signed update must be newer than the last recorded state. The next successful refresh
-confirms cancellation or restores access. Scheduled cancellations cannot trigger this fallback.
+The production website and documentation send cookie-free events to separate Umami properties.
+The public website ID is sufficient for collection. Management tokens belong outside the builds.
+Use Search Console for queries and impressions, then compare landing pages and referrers in Umami.
 
-A new webhook for the same subscription can finish an interrupted delivery using current provider
-state, including revoking access while the first email is pending. Cloud password emails get a
-fresh setup link on each attempt. Pending Pro keys are encrypted using a key derived from
-`SERVER_ADMIN_ACCESS_TOKEN`. Resolve outstanding delivery failures before rotating that token.
+- **Ryot Landing** records the homepage, pricing promise and published articles. Compare section and
+  FAQ views with trial, demo and installation clicks by placement. Views count a heading visible for
+  one second. `blog-read` means the last article element was visible. The sign-in and Cloud funnels
+  end in the browser. Use Journeys to explore routes and Attribution to compare checkout starts.
+- **Ryot Docs** uses canonical paths without HTML extensions. Compare `search-completed`,
+  `search-empty` and `search-result-clicked` by page. Result counts describe the displayed list
+  and stop at five. The installation funnel follows a Compose copy through to First steps. Copies
+  measure interest and cannot confirm an installation. Neither search text nor copied code is sent.
+- Both properties send performance samples for the first document and group missing links under
+  `/404`. There is no shared visitor ID across sites. Keep campaign tags public and non-personal,
+  for example `?utm_source=reddit&utm_medium=social&utm_campaign=launch`. Values start with a
+  letter and allow letters, digits, underscores and hyphens up to 48 characters.
 
-## Deployment and recovery
+The website remembers the first tagged campaign or recognized referrer in the tab for 30 minutes.
+An unpaid checkout retains those labels through a trial. Fulfillment consumes the matching checkout
+and clears trial attribution at payment or cancellation. Successful production fulfillment sends
+`trial-activated` or `purchase-completed` separately from browser activity. Count events by
+campaign, product, plan and provider. Group revenue by currency. Amounts are gross first charges
+from Paddle or Polar, excluding renewals and without deductions for later refunds. Delivery is
+best effort after commit. Use the provider records for accounting.
 
-1. Verify subscription read and cancellation permissions for both providers, Paddle transaction
-   read and write permissions, and Polar checkout read and write access. Test both checkouts in
-   their sandboxes.
-2. Pause checkout and key replacement. Drain old website processes and stop webhook delivery to
-   them before starting the new website. Keep undelivered events available for replay. Record the
-   cutover time and back up the website database.
-3. Check for duplicate open purchases of the same product per customer before migrating.
-   Compare purchases with provider exports. Match the provider customer, product, price, billing
-   interval and purchase dates. Check payment and refund status for lifetime orders.
-4. Start the new website. The migration preserves existing rows and leaves references empty.
-   Apply reviewed links and grants separately. Customers with unlinked open purchases keep
-   access, but checkout stays on hold for those accounts. Review missing or conflicting matches.
-5. Route webhooks only to the new website. Replay failed deliveries, compare both products with
-   provider state, and verify Cloud access and Pro key status before reopening checkout.
+## Documentation feedback
 
-If rollout fails, pause billing writes and preserve a snapshot of the current database. Keep old
-website versions off the migrated database because their cancellation handlers can disable both
-products. Deploy a compatible fix and compare every order and subscription changed since cutover
-with the providers, including locally closed purchases. Replay the corresponding events and check
-both external resources. Periodic refresh skips closed purchases.
+Publish the website before the docs so startup can migrate the database and serve
+`POST /api/documentation-feedback`. Only the docs origin can submit through the browser. The form
+sends no credentials and its contents stay out of Umami. Open **Docs feedback** from the support
+admin to see pages with the most negative ratings first. Filter by page or reason and mark items
+reviewed to remove them from the queue. All ratings still count toward the page totals.
 
-Restore backups with the website stopped. Startup reconciliation can change access before
-the first request. Check Cloud user IDs and Pro key IDs against the saved snapshot and Unkey,
-including keys rotated since the backup. Correct stale IDs and disable superseded keys before
-starting the website. Apply reviewed links and grants, replay payments and cancellations since
-the backup, and verify actual access and outstanding checkouts before resuming traffic.
+## Tests
 
-## Verification
+Run the website checks and tests from the repository root. The e2e task builds the production website
+and uses the shared PostgreSQL test container. Install Playwright Chromium in the website workspace
+before running browser tests. The tests use a local SMTP inbox and fake provider endpoints.
 
-Run `yarn turbo run typecheck lint --filter=@ryot/website` and
-`yarn turbo run test:e2e --filter=@ryot/website` from the repository root. The test builds the
-website and uses a disposable PostgreSQL database, a local inbox and simulated provider endpoints.
+```sh
+bun turbo --filter=@ryot-io/website check
+bun turbo --filter=@ryot-io/website test test:e2e
+bun turbo --filter=@ryot-io/e2e test:e2e -- src/api/website/cloud-purchase.test.ts
+```
+
+## Account deletion
+
+The public `/delete-account` page requires a new website sign-in. An app handoff expires after
+15 minutes and must match the linked Cloud account. Confirmation expires after five minutes.
+The website records the target under the customer lock, starts instance deletion to revoke access,
+and cancels only that customer's open Cloud subscription. Startup and a 30-second retry loop resume
+unfinished requests. For a failed or unknown operation, the website resubmits the original user ID
+and saves the returned operation. If both the user and deletion record are missing, the website logs
+a reconciliation error. Check the customer and operation against instance backups and restore the
+missing records before retrying. Only a completed deletion permits unlinking.
+
+Retired purchase references prevent old billing events from restoring access. Keep transaction and
+provider references for accounting and applicable statutory retention requirements. Refunds follow
+the existing terms. Deletion removes contact submissions and Cloud tickets. Any self-hosted purchase,
+including an expired one, preserves the website login, self-hosted and general tickets, purchase
+history and Pro keys. Otherwise all tickets are removed and the website identity is anonymized.
+The same transaction queues the encrypted recipient for confirmation. The email worker retries
+delivery for up to 24 hours. Delivery failures cannot undo deletion or prevent a new Cloud purchase.
+
+Before rollout, verify the official instance reports Cloud deployment, test both payment providers,
+and confirm the operational targets of live deletion within 24 hours and disaster recovery backup
+expiry within 30 days. Confirm actual rotation and restoration procedures before publishing those
+times. Restores must reapply completed deletions before serving traffic.
+
+## Ryo reports
+
+The production server accepts anonymous JSON at `POST /api/ryo-reports`. Configure
+`TRUSTED_PROXIES` for the reverse proxy and disable request body logging there. Each process
+limits an IP to five attempts per minute in memory. The website stores only the reason, optional
+explanation and excerpt, a random report ID, creation time and review outcome.
+
+Open `/admin/reports` with the support admin session. Treat excerpts as untrusted. Reproduce
+harmful cases with synthetic data, improve the prompt or tool safeguards and add a regression test
+before marking the report addressed. Dismiss spam or invalid cases. Never copy submitted text into
+logs, issues or fixtures. The queue hides expired reports immediately. At startup and hourly,
+one database statement replaces reports aged 90 days or more with totals by reason and outcome.
