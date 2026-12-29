@@ -4,6 +4,7 @@ import {
 	AuthRateLimited,
 	CurrentUser,
 	DemoOperationProtected,
+	OwnerSessionRequired,
 	UserInitializing,
 	WriteAccessDenied,
 } from "@ryot-io/contract/auth-middleware";
@@ -24,9 +25,11 @@ import {
 import { UserId } from "@ryot-io/contract/schema/brands";
 import { UTC } from "@ryot-io/contract/schema/time-zone";
 import { AuthUnauthorized } from "@ryot-io/instance-contract/admin-auth";
+import { kernelMessage } from "@ryot-io/kernel-messages/message";
+import { assertExitFails } from "@ryot-io/testing/effect-assertions";
 import { it } from "@ryot-io/testing/effect-test";
 import { verifyBearerToken } from "better-auth/oauth2";
-import { Effect, Exit, Redacted } from "effect";
+import { Effect, Exit, Redacted, type Types } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { HttpApiEndpoint } from "effect/http-api";
 
@@ -367,6 +370,7 @@ const request = (
 			{ endpoint, credential: Redacted.make("token") },
 		)
 		.pipe(
+			Effect.catchIf((error): error is Types.unhandled => !(error instanceof Error), Effect.die),
 			Effect.provideService(
 				HttpServerRequest.HttpServerRequest,
 				HttpServerRequest.fromWeb(
@@ -379,6 +383,10 @@ const request = (
 		);
 	return { effect, handlerCalled: () => handlerCalled };
 };
+
+const ownerSessionRequired = new OwnerSessionRequired({
+	reason: kernelMessage("error.accounts.owner-session-required"),
+});
 
 it.effect("requires an owner session for API key management and backup operations", () =>
 	Effect.gen(function* () {
@@ -393,7 +401,7 @@ it.effect("requires an owner session for API key management and backup operation
 			const delegated = request("standard", endpoint, "unattended", false, {
 				credential: { kind: "oauth", sessionId: "session", clientId: "connected-app" },
 			});
-			expect(yield* Effect.flip(delegated.effect)).toMatchObject({ _tag: "OwnerSessionRequired" });
+			assertExitFails(yield* Effect.exit(delegated.effect), ownerSessionRequired);
 			expect(delegated.handlerCalled()).toBe(false);
 		}
 	}),
@@ -411,7 +419,7 @@ it.effect("only allows the signed-in owner to authorize a backup download", () =
 				credential: { ...credential, clientId: OAUTH_IMPERSONATION_WEB_CLIENT_ID },
 			}),
 		]) {
-			expect(yield* Effect.flip(denied.effect)).toMatchObject({ _tag: "OwnerSessionRequired" });
+			assertExitFails(yield* Effect.exit(denied.effect), ownerSessionRequired);
 		}
 		for (const clientId of ["ryot-web", "ryot-native"]) {
 			const owner = request("standard", ticket, "unattended", false, {
