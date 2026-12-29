@@ -2420,6 +2420,7 @@
 	"definition.signal-schema.integration-disabled": "集成已暂停",
 	"definition.table-column.items": "条目",
 	"definition.table-column.name": "名称",
+	"error.accounts.owner-session-required": "请在 Ryot 网站或应用中登录你自己的账号后再执行此操作。",
 	"error.accounts.reset-link-failed": "无法创建密码重置链接。请重试。",
 	"error.accounts.reset-link-in-progress": "正在为此用户创建密码重置链接。请稍后重试。",
 	"error.accounts.reset-link-timed-out": "创建密码重置链接耗时过长。请重试。",

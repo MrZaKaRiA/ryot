@@ -4,7 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/ht
 
 import { AuthMiddleware } from "../../auth-middleware";
 import { BadRequest } from "../../errors";
-import { LogRouteTemplate, MutationPolicy } from "../../http-annotations";
+import { LogRouteTemplate, MutationPolicy, OwnerSessionOnly } from "../../http-annotations";
 import { ApiKeyId, ConnectedAppId, UserId } from "../../schema/brands";
 import { UserPreferencesPatch } from "../../schema/user-preferences";
 import {
@@ -153,16 +153,20 @@ export const AccountGroup = HttpApiGroup.make("account")
 		HttpApiEndpoint.post("createApiKey", "/account/api-keys", {
 			payload: CreateApiKeyBody,
 			success: CreatedApiKey.pipe(HttpApiSchema.status(201)),
-		}).annotate(
-			OpenApi.Description,
-			"Create an API key for the current user. The key is returned only in this response.",
-		),
+		})
+			.annotate(OwnerSessionOnly, true)
+			.annotate(
+				OpenApi.Description,
+				"Create an API key for the current user. The key is returned only in this response.",
+			),
 	)
 	.add(
 		HttpApiEndpoint.delete("revokeApiKey", "/account/api-keys/:apiKeyId", {
 			params: { apiKeyId: ApiKeyId },
 			success: Schema.Void.pipe(HttpApiSchema.status(204)),
-		}).annotate(OpenApi.Description, "Revoke one of the current user's API keys."),
+		})
+			.annotate(OwnerSessionOnly, true)
+			.annotate(OpenApi.Description, "Revoke one of the current user's API keys."),
 	)
 	.add(
 		HttpApiEndpoint.delete("revokeConnectedApp", "/account/connected-apps/:connectedAppId", {

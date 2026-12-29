@@ -14,7 +14,7 @@ import {
 	signInWithPassword,
 	updateUserSettingsPreferences,
 } from "~/fixtures/kernel";
-import { requirePresent } from "~/support/assertions";
+import { assertTaggedError, requirePresent } from "~/support/assertions";
 import { describe, expect, it } from "~/support/effect-test";
 import { getApiUrl, getSharedHarnessTarget } from "~/support/harness-target";
 
@@ -152,6 +152,24 @@ describe("user settings", () => {
 				29 * 24 * 60 * 60 * 1000,
 			);
 			expect((yield* getApiKeys(other.client)).items).toEqual([]);
+
+			const script = makeSession(owner.client.target, { "x-api-key": created.key });
+			assertTaggedError(
+				yield* Effect.flip(
+					script.call((c) =>
+						c.account.createApiKey({
+							payload: { name: "Another key", expiresInDays: null, writeAccess: "unattended" },
+						}),
+					),
+				),
+				"OwnerSessionRequired",
+			);
+			assertTaggedError(
+				yield* Effect.flip(
+					script.call((c) => c.account.revokeApiKey({ params: { apiKeyId: permanent.id } })),
+				),
+				"OwnerSessionRequired",
+			);
 
 			const useKey = (key: string) =>
 				Effect.gen(function* () {

@@ -2420,6 +2420,7 @@
 	"definition.signal-schema.integration-disabled": "Integration pausiert",
 	"definition.table-column.items": "Einträge",
 	"definition.table-column.name": "Name",
+	"error.accounts.owner-session-required": "Melde dich dazu auf der Ryot-Website oder in der App mit deinem eigenen Konto an.",
 	"error.accounts.reset-link-failed": "Der Link zum Zurücksetzen des Passworts konnte nicht erstellt werden. Versuche es erneut.",
 	"error.accounts.reset-link-in-progress": "Für diesen Benutzer wird bereits ein Link zum Zurücksetzen des Passworts erstellt. Versuche es gleich erneut.",
 	"error.accounts.reset-link-timed-out": "Das Erstellen des Links zum Zurücksetzen des Passworts hat zu lange gedauert. Versuche es erneut.",

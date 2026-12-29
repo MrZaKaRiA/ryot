@@ -3771,6 +3771,7 @@
 		"description": "Column with the number of items in a collection."
 	},
 	"definition.table-column.name": "Name",
+	"error.accounts.owner-session-required": "Sign in to your own account on the Ryot website or app to do this.",
 	"error.accounts.reset-link-failed": "The password reset link couldn't be created. Try again.",
 	"error.accounts.reset-link-in-progress": "A password reset link is already being created for this user. Try again shortly.",
 	"error.accounts.reset-link-timed-out": "Creating the password reset link took too long. Try again.",

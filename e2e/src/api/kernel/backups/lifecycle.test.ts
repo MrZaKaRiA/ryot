@@ -20,6 +20,7 @@ import {
 	getEntity,
 	installTestPluginBundle,
 	literalSandboxSource,
+	makeSession,
 	pollBackupRunUntilTerminal,
 	restoreBackup,
 	startBackupExport,
@@ -71,6 +72,34 @@ describe("backup lifecycle", () => {
 			]) {
 				expect(timestamp).toEqual<unknown>(anyOf(String));
 				expect(Number.isNaN(Date.parse(timestamp ?? ""))).toBe(false);
+			}
+
+			for (const writeAccess of ["none", "unattended"] as const) {
+				const { key } = yield* owner.client.call((c) =>
+					c.account.createApiKey({ payload: { writeAccess, name: "Script", expiresInDays: 1 } }),
+				);
+				const script = makeSession(owner.client.target, { "x-api-key": key });
+				const params = { id: BackupRunId.make(runId) };
+				assertTaggedError(
+					yield* Effect.flip(script.call((c) => c.backups.createDownloadTicket({ params }))),
+					"OwnerSessionRequired",
+				);
+				if (writeAccess === "unattended") {
+					assertTaggedError(
+						yield* Effect.flip(script.call((c) => c.backups.createExport())),
+						"OwnerSessionRequired",
+					);
+					assertTaggedError(
+						yield* Effect.flip(
+							script.call((c) => c.backups.createRestore({ payload: { uploadToken: "unused" } })),
+						),
+						"OwnerSessionRequired",
+					);
+					assertTaggedError(
+						yield* Effect.flip(script.call((c) => c.backups.deleteRun({ params }))),
+						"OwnerSessionRequired",
+					);
+				}
 			}
 
 			const download = yield* downloadBackupArchive(owner.client, runId);

@@ -2420,6 +2420,7 @@
 	"definition.signal-schema.integration-disabled": "Integração pausada",
 	"definition.table-column.items": "Itens",
 	"definition.table-column.name": "Nome",
+	"error.accounts.owner-session-required": "Para fazer isso, entre na sua própria conta pelo site ou app do Ryot.",
 	"error.accounts.reset-link-failed": "Não foi possível criar o link de redefinição de senha. Tente novamente.",
 	"error.accounts.reset-link-in-progress": "Já está sendo criado um link de redefinição de senha para este usuário. Tente novamente em breve.",
 	"error.accounts.reset-link-timed-out": "A criação do link de redefinição de senha demorou demais. Tente novamente.",

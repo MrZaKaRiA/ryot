@@ -2,6 +2,7 @@ import { AuthUnauthorized } from "@ryot-io/instance-contract/admin-auth";
 import { Context, Schema } from "effect";
 import { HttpApiMiddleware, HttpApiSchema, HttpApiSecurity } from "effect/http-api";
 
+import { contractErrorFields } from "./errors";
 import { ReadOnlyFrame } from "./modules/pages/read-only-frame";
 import { type AuthorizationContext as AuthorizationContextValue, WriteAccess } from "./oauth";
 import type { UserId } from "./schema/brands";
@@ -29,6 +30,11 @@ export class AuthRateLimited extends Schema.TaggedError<
 	AuthRateLimited,
 	{ readonly brand: unique symbol }
 >()("AuthRateLimited", { reason: AuthRateLimitReason }) {}
+
+export class OwnerSessionRequired extends Schema.TaggedError<
+	OwnerSessionRequired,
+	{ readonly brand: unique symbol }
+>()("OwnerSessionRequired", contractErrorFields) {}
 
 export class AuthorizationContext extends Context.Service<
 	AuthorizationContext,
@@ -71,6 +77,7 @@ export class AuthMiddleware extends HttpApiMiddleware.Service<
 		AuthUnauthorized.pipe(HttpApiSchema.status(401)),
 		DemoOperationProtected.pipe(HttpApiSchema.status(403)),
 		EntitlementRequired.pipe(HttpApiSchema.status(402)),
+		OwnerSessionRequired.pipe(HttpApiSchema.status(403)),
 		WriteAccessDenied.pipe(HttpApiSchema.status(403)),
 		ReadOnlyFrame.pipe(HttpApiSchema.status(403)),
 		AuthRateLimited.pipe(HttpApiSchema.status(429)),
