@@ -107,6 +107,12 @@ Artifact reads use 1 MiB slices; scratch writes are limited to 256 KiB. Before d
 
 ## Recovery
 
+A run that was not at fault when its process stopped never makes the host repeat work. A workflow run
+returns as interrupted, with its settled inline entries and the batch that was still settling, which
+the host finishes first; the workflow continues from them. A run without a journal fails as
+`external-uncertain` once it sent a request that is not safe to repeat. Only a run that had its host do
+nothing of the kind runs again, as described below.
+
 Recovery state, restart backoff and the healthy epoch belong to one process key, so a user-trust
 process failing affects only its owner's runs. `SandboxStateStore` holds sidecar recovery state with
 a failure count capped at three. State exists only once a collateral failure is recorded: reads of a
@@ -146,6 +152,8 @@ Runtime and compiler limits are set by their owners, not environment settings. T
 | Scratch quota / write                                               |                            5 MiB / 256 KiB |
 | Isolate heap / external memory / CPU                                |               64 MiB / 16 MiB / 30 seconds |
 | Sandbox `executeRyotql` result                                      |                                      1 MiB |
+
+The replay timeout counts the processor time of the run's thread and the time the script idles with no host call in flight, such as a timer. Waiting for a processor or for the backend does not count, so a busy server never uses up a script's time; five minutes after the backend starts a run, it is cancelled whatever it is doing.
 
 External memory counts the buffers a script still holds: V8 collects garbage before a buffer that does not fit ends the run.
 
