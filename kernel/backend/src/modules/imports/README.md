@@ -145,9 +145,9 @@ logs the cause only for debugging.
 ## Integration surface
 
 Integrations reach this module only through `IntegrationIngestion` (`integration-ingestion.ts`),
-which owns blocked delivery admission, release, expiry, start, cancellation, source issues,
+which owns delivery admission, release, expiry, start, cancellation, source issues,
 confirmation and settlement of integration runs, plus `ingestion-lifecycle`,
-`data-admission`, `retirement-service`, `service`, `script-host`, `layer` and
+`superseded-deliveries`, `data-admission`, `retirement-service`, `service`, `script-host`, `layer` and
 `runtime/recovery-cursor`. Account retirement also uses `ImportsRepository` inside its transaction
 and `IngestionExecution` (`execution-service`). The services those Layers require (`capture-service`,
 `workflow-pinning`, `runtime/source-state-store`), the operation identities in `outcomes`, and the
@@ -267,12 +267,19 @@ starts, the root owns those resources and records a terminal run instead of dele
 
 ## Restart and configuration pinning
 
-Scheduled integrations require readiness before admission. Accepted webhooks may instead wait
-blocked for setup, with a fixed 168-hour deadline from acceptance that readiness checks never
-extend. The database constraint uses elapsed hours, independent of session timezone or daylight-saving
-changes. Expiry releases captured inputs without counting as a source failure for continuous-error
-disabling. Release rechecks the exact installation/settings and retains the prepared selection for
-recovery.
+Scheduled integrations require readiness before admission. An accepted webhook's run is instead
+unreleased until its envelope is stored and its plan and pins are chosen. It is `blocked` only while
+something needs setting up and `pending` otherwise, and deliveries accepted later may go ahead of it.
+Its transaction also reserves the envelope with its encrypted bytes, so release finishes a store that
+the delivery's own request did not. Only an envelope above the 4 MB recovery limit has no such copy;
+failing to store that one fails the run and frees its submission key, so the sender can deliver it
+again. Until it is stored, repeating the delivery is refused rather than acknowledged. A delivery
+keeps its encrypted copies until it starts, so each turn reads all the waiting ones with one query. An
+unreleased run expires at a fixed 168-hour deadline from acceptance that readiness checks never
+extend. The database constraint uses elapsed hours, independent of session timezone or
+daylight-saving changes.
+Expiry releases captured inputs without counting as a source failure for continuous-error disabling.
+Release rechecks the exact installation/settings and retains the prepared selection for recovery.
 
 Run status is persisted, workflow execution is durable, and roots and children have deterministic
 IDs. Server restart therefore resumes the same run rather than
@@ -290,7 +297,7 @@ Manual imports capture `executionSettings.userSettings` at admission after defau
 Integration runs also capture `executionSettings.integration` with `name`, `providerSpecifics`,
 `minimumProgress` and `maximumProgress` when execution is released. The existing
 `admitted-source` capture encrypts this state with the `ryot/ingestion/admitted-input` purpose for the
-exact ingestion scope. For a blocked integration delivery, release evaluates readiness and captures
+exact ingestion scope. For an integration delivery, release evaluates readiness and captures
 the same settings used for that readiness and plan. The prepared release is encrypted with
 `PluginConfigEncryptionKey` and bound to the exact ingestion scope; recovery reuses it rather than
 selecting settings again.
@@ -314,6 +321,15 @@ A delivery with another ahead of it stores a durable deferred of its workflow in
 `import_run.completes` and suspends. The transaction that settles a run of the integration wakes the
 next one, and every ended run that was still waiting. Both sides hold the user's write lock, so a run
 cannot settle between a delivery's check and its wait.
+
+A source can send faster than its deliveries import. When a delivery's turn starts,
+`SupersededDeliveries` therefore shows the provider's `supersede` operation, at the plugin's active
+revision rather than the one the deliveries are pinned to, up to 100 waiting deliveries in
+acceptance order, at most 64 KiB each and 1 MiB together. It stops at the first it cannot show or
+that is yet to be released, because the rule compares neighbours, and drops nothing when the queue
+no longer starts with the deliveries it showed. Each comes with the progress limits saved for its own
+run. The runs of those it names end and are deleted in the way a person deletes them, without
+counting as usage. A failed operation drops nothing and never fails the delivery whose turn it is.
 
 ## Why status transitions, not flags or a registry
 
@@ -353,6 +369,7 @@ The flush waits while the integration still has a delivery accepted before the d
 running or cancelling, since that delivery may replace or clear the pending intent. The persisted
 event keeps its source occurrence time. The event writer commits its next eligibility, one interval
 after the written sample's acceptance or the flushed deadline, with the event, and a successful
-boundary clears pending work in that same transaction. Buffered observations settle
+boundary clears pending work in that same transaction. A boundary accepted before the newest sample is
+still written, but leaves the stream as it is; such a sample is not written. Buffered observations settle
 their ingestion receipt as unchanged. A later flush uses the captured write authority and normal
 event validation and lifecycle dispatch.

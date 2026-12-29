@@ -34,8 +34,10 @@ Saved-view renderers execute a named query by saved-view reference and describe 
 ordering and predicates. Definition materialization adds subject guards and the reserved provenance
 fields from `contract/modules/saved-views/entity-browser-fields`.
 
-A saved-view request can set `source.result` to `"count"` or `"ids"` for the renderer's selection.
-The count uses distinct entity IDs for entity browsers and counts rows for results tables. The ID
+A saved-view request can set `source.result` to `"count"`, `"ids"` or `"any"` for the renderer's
+selection. `"any"` returns a `count` of one when the selection has a row and zero otherwise; for
+entity browsers, only rows whose entity is not restricted for the reader count. The count uses
+distinct entity IDs for entity browsers and counts rows for results tables. The ID
 projection keeps the selection's ordering and returns entity IDs or the table's configured row keys.
 Results and page requests use the authored query name in all modes.
 

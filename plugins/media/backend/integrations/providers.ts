@@ -46,6 +46,7 @@ export const mediaSourceIntegrationProviders = (
 			providers: tmdb,
 			slug: "plex_sink",
 			adapter: "integration.plex-sink",
+			supersede: "supersede-playback-positions",
 			name: catalogMessage("integration-provider.plex-sink.name"),
 			description: catalogMessage("integration-provider.plex-sink.description"),
 			settingsSchema: providerSettings("plex_sink", {
@@ -63,6 +64,7 @@ export const mediaSourceIntegrationProviders = (
 			lot: "sink",
 			providers: [],
 			slug: "jellyfin_sink",
+			supersede: "supersede-playback-positions",
 			name: catalogMessage("integration-provider.jellyfin-sink.name"),
 			description: catalogMessage("integration-provider.jellyfin-sink.description"),
 			adapter: {
@@ -95,6 +97,7 @@ export const mediaSourceIntegrationProviders = (
 			providers: tmdb,
 			adapter: "integration.emby",
 			settingsSchema: providerSettings("emby"),
+			supersede: "supersede-playback-positions",
 			name: catalogMessage("integration-provider.emby.name"),
 			description: catalogMessage("integration-provider.emby.description"),
 		},
@@ -104,6 +107,7 @@ export const mediaSourceIntegrationProviders = (
 			providers: tmdb,
 			adapter: "integration.kodi",
 			settingsSchema: providerSettings("kodi"),
+			supersede: "supersede-playback-positions",
 			name: catalogMessage("integration-provider.kodi.name"),
 			description: catalogMessage("integration-provider.kodi.description"),
 		},

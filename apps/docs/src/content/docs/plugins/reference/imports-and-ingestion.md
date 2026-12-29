@@ -262,6 +262,45 @@ A workflow never holds the delivery itself. An operation it calls with its `sour
 the operation's `artifactHandle` reads the unchanged `{ rawBody, contentType }` with
 `readWebhookDelivery` from `@ryot-io/plugin-backend-sdk/imports`.
 
+A sink's deliveries import one at a time and may wait long after they arrive. They import in the order
+Ryot accepted them, except that one which first needs setting up, or its file storage back, lets later
+ones go ahead. Date what a delivery reports by the workflow command's `occurredAt`, which is when Ryot
+accepted it, and never by the time the script runs.
+
+### Superseded deliveries
+
+Some services send updates faster than they can be imported, such as a playback position every few
+seconds. A sink provider can name an operation of the same plugin in `supersede` that says which
+waiting deliveries later ones have made pointless:
+
+```ts title="An operation that keeps the newest reading"
+import {
+  supersededDeliveriesSchema,
+  waitingDeliveriesSchema,
+} from "@ryot-io/plugin-backend-sdk/imports";
+import { defineOperation } from "@ryot-io/plugin-backend-sdk/operation";
+import { Effect } from "@ryot-io/plugin-kit/effect";
+
+export default defineOperation({
+  slug: "supersede-readings",
+  name: "Supersede readings",
+  input: waitingDeliveriesSchema,
+  output: supersededDeliveriesSchema,
+  run: ({ deliveries }) =>
+    Effect.succeed({ output: { superseded: deliveries.slice(0, -1).map(({ id }) => id) } }),
+});
+```
+
+- Ryot calls it each time a delivery's turn comes and at least two others are waiting. `deliveries`
+  holds up to 100 of those, oldest first and with none left out in between. It ends before a delivery over
+  64 KiB, and before 1 MiB in all.
+- Each has its `id`, `rawBody` and `contentType`, and the `minimumProgress` and `maximumProgress` it will
+  import with. `host.getCurrentIntegration()` returns the integration they were sent to, whose limits may
+  have changed since.
+- Ryot removes the runs of the deliveries in `superseded` without importing them. Leave out anything a
+  person would miss, and every delivery you can't read.
+- If the operation fails, Ryot keeps every delivery. It never saves `changes` the operation returns.
+
 ## Browser integrations
 
 A `browser` provider declares what the Ryot browser extension reports to it. The extension runs no

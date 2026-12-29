@@ -35,7 +35,7 @@ import {
 import type { Message } from "@ryot-io/i18n/message";
 import { jsonValueEquals, stableStringify } from "@ryot-io/ts-utils/json";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, not, or, sql } from "drizzle-orm";
-import { Context, DateTime, Duration, Effect, Layer, Schema, Struct } from "effect";
+import { Array as Arr, Context, DateTime, Duration, Effect, Layer, Schema, Struct } from "effect";
 
 import { PluginConfigEncryptionKey } from "#modules/plugins/configuration/encryption-key";
 import { lockPluginIngestionShared } from "#modules/plugins/packages/ingestion-fence";
@@ -55,6 +55,7 @@ import {
 import type { IngestionRecoveryCursor } from "./runtime/recovery-cursor";
 import { ImportSourceState } from "./runtime/source-state";
 import { ImportRunError } from "./runtime/workflow-errors";
+import { isUnreleasedDelivery } from "./unreleased-delivery";
 
 const BLOCKED_IMPORT_WINDOW = Duration.weeks(1);
 
@@ -128,13 +129,13 @@ const decodeCapture = Effect.fnUntraced(function* (row: ImportItemRow) {
 
 const decodeBatch = decodeItem(IngestionBatch);
 
-const itemsOf = (kind: ImportItemRow["kind"], runId: string) =>
+const itemsOf = (kind: ImportItemRow["kind"], runId: string | typeof schema.importRun.id) =>
 	and(eq(schema.importItem.kind, kind), eq(schema.importItem.runId, runId));
 
 const itemOf = (kind: ImportItemRow["kind"], runId: string, id: string) =>
 	and(itemsOf(kind, runId), eq(schema.importItem.id, id));
 
-const publishedOf = (runId: string) =>
+const publishedOf = (runId: string | typeof schema.importRun.id) =>
 	and(itemsOf("payload", runId), eq(schema.importItem.published, true));
 
 const runKeyEntity = {
@@ -165,10 +166,12 @@ const submissionKey = (integrationId: null | IntegrationId, key: string) =>
 const owned = (scope: IngestionScope) =>
 	and(eq(schema.importRun.id, scope.runId), eq(schema.importRun.userId, scope.userId));
 
+const WAITING_DELIVERIES_LIMIT = 100;
+
 const settledFrom = {
 	completed: ["running"],
 	cancelled: ["cancelling"],
-	failed: ["pending", "running"],
+	failed: ["pending", "blocked", "running"],
 } satisfies Record<string, ReadonlyArray<ImportRunRow["status"]>>;
 
 const preparedReleaseEncryptionPurpose = "ryot/ingestion/prepared-release";
@@ -874,15 +877,17 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 					);
 				},
 			);
+			/** Clears a stored payload's copy. A delivery keeps it until it starts, for `listInputCopies`. */
 			const clearPayloadRecovery = Effect.fn("ImportsRepository.clearPayloadRecovery")(function* (
 				scope: IngestionScope,
 				id: string,
 			) {
-				yield* lockProjection(scope, ["pending", "blocked", "running"]);
+				const run = yield* lockProjection(scope, ["pending", "blocked", "running"]);
+				const waits = run.integrationLot === "sink" && run.status !== "running";
 				const rows = yield* database.run((db) =>
 					db
 						.update(schema.importItem)
-						.set({ recoveryBytes: null })
+						.set({ recoveryBytes: waits ? schema.importItem.recoveryBytes : null })
 						.where(and(itemOf("payload", scope.runId, id), eq(schema.importItem.retiring, false)))
 						.returning({ id: schema.importItem.id }),
 				);
@@ -901,43 +906,60 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 					return yield* Effect.void;
 				},
 			);
-			const createBlockedRun = Effect.fn("ImportsRepository.createBlockedRun")(function* (input: {
+			/**
+			 * Creates a delivery's run: failed when it is refused, blocked while something needs setting up,
+			 * and pending otherwise. It is unreleased until `releaseDelivery` pins what executes it.
+			 */
+			const createDeliveryRun = Effect.fn("ImportsRepository.createDeliveryRun")(function* (input: {
 				userId: UserId;
 				acceptedAt: Date;
+				runId: ImportRunId;
 				source: ImportRunSource;
 				integrationId: IntegrationId;
 				integrationLot: IntegrationLot;
 				pluginInstallationId: null | string;
 				inputSummary: Record<string, unknown>;
 				blockReasons: ReadonlyArray<IngestionBlockReason>;
+				failureReason?: undefined | ImportRunFailureReason;
 			}) {
 				yield* assertAdmissionOwner(input);
+				const { runId, acceptedAt, failureReason, ...run } = input;
 				const blockReasons = yield* Schema.decodeEffect(Schema.Array(IngestionBlockReason))(
 					input.blockReasons,
 				);
-				const [run] = yield* database.run((db) =>
+				yield* database.run((db) =>
 					db
 						.insert(schema.importRun)
 						.values({
-							...input,
+							...run,
+							id: runId,
 							blockReasons,
-							status: "blocked",
-							createdAt: input.acceptedAt,
+							createdAt: acceptedAt,
+							status: blockReasons.length > 0 ? "blocked" : "pending",
 							blockDeadline: DateTime.toDateUtc(
-								DateTime.addDuration(
-									DateTime.fromDateUnsafe(input.acceptedAt),
-									BLOCKED_IMPORT_WINDOW,
-								),
+								DateTime.addDuration(DateTime.fromDateUnsafe(acceptedAt), BLOCKED_IMPORT_WINDOW),
 							),
-						})
-						.returning(),
+							...(failureReason
+								? { failureReason, finishedAt: acceptedAt, status: "failed" as const }
+								: {}),
+						}),
 				);
-				if (!run) {
-					return yield* new DbError({ message: "Blocked run insert returned no row" });
-				}
-				return ImportRunId.make(run.id);
 			});
-			const releaseBlocked = Effect.fn("ImportsRepository.releaseBlocked")(function* (input: {
+			const blockDelivery = Effect.fn("ImportsRepository.blockDelivery")(function* (
+				scope: IngestionScope,
+				reasons: ReadonlyArray<IngestionBlockReason>,
+			) {
+				const blockReasons = yield* Schema.decodeEffect(Schema.Array(IngestionBlockReason))(
+					reasons,
+				);
+				yield* database.run((db) =>
+					db
+						.update(schema.importRun)
+						.set({ blockReasons, status: "blocked" })
+						.where(and(owned(scope), isUnreleasedDelivery())),
+				);
+			});
+			const releaseDelivery = Effect.fn("ImportsRepository.releaseDelivery")(function* (input: {
 				now: Date;
 				plan: IngestionPlan;
 				pins: IngestionPins;
@@ -952,17 +974,17 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 						.where(
 							and(
 								owned(input.scope),
-								eq(schema.importRun.status, "blocked"),
+								isUnreleasedDelivery(),
 								executableOwner(),
 								sql`${schema.importRun.preparedRelease} is null or (${schema.importRun.preparedRelease}->'plan' = ${JSON.stringify(plan)}::jsonb and ${schema.importRun.pins} = ${JSON.stringify(pins)}::jsonb)`,
-								sql`${schema.importRun.blockDeadline} > ${input.now}`,
+								gt(schema.importRun.blockDeadline, input.now),
 							),
 						)
 						.returning({ id: schema.importRun.id }),
 				);
 				return rows.length > 0;
 			});
-			const expireBlocked = Effect.fn("ImportsRepository.expireBlocked")(function* (input: {
+			const expireDelivery = Effect.fn("ImportsRepository.expireDelivery")(function* (input: {
 				now: Date;
 				scope: IngestionScope;
 			}) {
@@ -977,29 +999,10 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 						.where(
 							and(
 								owned(input.scope),
-								eq(schema.importRun.status, "blocked"),
-								sql`${schema.importRun.blockDeadline} <= ${input.now}`,
+								isUnreleasedDelivery(),
+								lte(schema.importRun.blockDeadline, input.now),
 							),
 						)
-						.returning({ id: schema.importRun.id }),
-				);
-				return rows.length > 0;
-			});
-			const rejectBlocked = Effect.fn("ImportsRepository.rejectBlocked")(function* (input: {
-				finishedAt: Date;
-				scope: IngestionScope;
-				failureReason: ImportRunFailureReason;
-			}) {
-				yield* database.requireTransaction;
-				const rows = yield* database.run((db) =>
-					db
-						.update(schema.importRun)
-						.set({
-							status: "failed",
-							finishedAt: input.finishedAt,
-							failureReason: input.failureReason,
-						})
-						.where(and(owned(input.scope), eq(schema.importRun.status, "blocked")))
 						.returning({ id: schema.importRun.id }),
 				);
 				return rows.length > 0;
@@ -1024,7 +1027,7 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 				);
 				return rows.length > 0;
 			});
-			/** Finds a run the integration has underway, or one accepted before this run that has yet to start. */
+			/** Finds a run the integration has underway, or a released one accepted before this run that has yet to start. */
 			const findRunAhead = Effect.fnUntraced(function* (input: {
 				scope: IngestionScope;
 				integrationId: IntegrationId;
@@ -1042,6 +1045,7 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 									inArray(schema.importRun.status, ["running", "cancelling"]),
 									and(
 										eq(schema.importRun.status, "pending"),
+										not(isUnreleasedDelivery()),
 										sql`(${schema.importRun.createdAt}, ${schema.importRun.id}) < (select accepted.created_at, accepted.id from ${schema.importRun} accepted where accepted.id = ${input.scope.runId})`,
 									),
 								),
@@ -1077,6 +1081,16 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 					if (!started && (yield* readStatus) === "pending") {
 						return yield* new DbError({ message: "Integration can no longer run its delivery" });
 					}
+					if (started) {
+						yield* database.run((db) =>
+							db
+								.update(schema.importItem)
+								.set({ recoveryBytes: null })
+								.where(
+									and(publishedOf(input.scope.runId), isNotNull(schema.importItem.recoveryBytes)),
+								),
+						);
+					}
 					return started;
 				},
 			);
@@ -1107,7 +1121,10 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 				function* (input: { userId: UserId; integrationId: IntegrationId }) {
 					yield* database.requireTransaction;
 					yield* database.acquireUserWriteLock(input.userId);
-					const isOpen = inArray(schema.importRun.status, ["running", "cancelling", "pending"]);
+					const isOpen = and(
+						inArray(schema.importRun.status, ["running", "cancelling", "pending"]),
+						not(isUnreleasedDelivery()),
+					);
 					const ofIntegration = and(
 						eq(schema.importRun.integrationId, input.integrationId),
 						eq(schema.importRun.userId, input.userId),
@@ -1151,6 +1168,111 @@ export class ImportsRepository extends Context.Service<ImportsRepository>()(
 							),
 					);
 					return waits.flatMap(({ completes }) => completes ?? []);
+				},
+			);
+			/**
+			 * The integration's released deliveries that wait for their turn next to each other, with the size of
+			 * each stored envelope. One that is yet to be released ends the list: it may still go in between.
+			 */
+			const listWaitingDeliveries = Effect.fn("ImportsRepository.listWaitingDeliveries")(
+				function* (input: { userId: UserId; integrationId: IntegrationId }) {
+					const rows = yield* database.run((db) =>
+						db
+							.select({
+								item: schema.importItem,
+								runId: schema.importRun.id,
+								released: sql<boolean>`${schema.importRun.plan} is not null`,
+							})
+							.from(schema.importRun)
+							.leftJoin(
+								schema.importItem,
+								and(
+									publishedOf(schema.importRun.id),
+									eq(schema.importItem.id, "admitted-envelope"),
+								),
+							)
+							.where(
+								and(
+									eq(schema.importRun.integrationId, input.integrationId),
+									eq(schema.importRun.userId, input.userId),
+									inArray(schema.importRun.status, ["pending", "blocked"]),
+								),
+							)
+							.orderBy(asc(schema.importRun.createdAt), asc(schema.importRun.id))
+							.limit(WAITING_DELIVERIES_LIMIT),
+					);
+					const released = Arr.takeWhile(
+						Arr.dropWhile(rows, (row) => !row.released),
+						(row) => row.released,
+					);
+					return yield* Effect.forEach(released, ({ item, runId }) =>
+						Effect.map(item ? decodeCapture(item) : Effect.succeed(null), (capture) => ({
+							runId: ImportRunId.make(runId),
+							byteSize: capture?.payload?.byteSize ?? null,
+						})),
+					);
+				},
+			);
+			/** Reads the copies that waiting deliveries keep of the given payloads. */
+			const listInputCopies = Effect.fn("ImportsRepository.listInputCopies")(function* (input: {
+				userId: UserId;
+				ids: ReadonlyArray<string>;
+				runIds: ReadonlyArray<ImportRunId>;
+			}) {
+				const rows = yield* database.run((db) =>
+					db
+						.select({
+							id: schema.importItem.id,
+							runId: schema.importItem.runId,
+							copy: schema.importItem.recoveryBytes,
+						})
+						.from(schema.importItem)
+						.innerJoin(schema.importRun, eq(schema.importRun.id, schema.importItem.runId))
+						.where(
+							and(
+								publishedOf(schema.importRun.id),
+								eq(schema.importRun.userId, input.userId),
+								inArray(schema.importItem.id, [...input.ids]),
+								inArray(schema.importRun.id, [...input.runIds]),
+							),
+						),
+				);
+				return rows.flatMap(({ id, copy, runId }) =>
+					copy === null
+						? []
+						: [{ id, runId: ImportRunId.make(runId), bytes: Buffer.from(copy, "base64") }],
+				);
+			});
+			/** Ends waiting runs, answering which. It ends none once the queue no longer starts with `shown`. */
+			const endWaitingDeliveries = Effect.fn("ImportsRepository.endWaitingDeliveries")(
+				function* (input: {
+					endedAt: Date;
+					userId: UserId;
+					integrationId: IntegrationId;
+					shown: ReadonlyArray<ImportRunId>;
+					runIds: ReadonlyArray<ImportRunId>;
+				}) {
+					yield* database.requireTransaction;
+					yield* database.acquireUserWriteLock(input.userId);
+					const waiting = yield* listWaitingDeliveries(input);
+					if (input.shown.some((runId, index) => waiting[index]?.runId !== runId)) {
+						return [];
+					}
+					const rows = yield* database.run((db) =>
+						db
+							.update(schema.importRun)
+							.set({ status: "cancelled", finishedAt: input.endedAt })
+							.where(
+								and(
+									inArray(schema.importRun.id, [...input.runIds]),
+									eq(schema.importRun.integrationId, input.integrationId),
+									eq(schema.importRun.userId, input.userId),
+									eq(schema.importRun.status, "pending"),
+								),
+							)
+							.returning({ id: schema.importRun.id }),
+					);
+					return rows.map(({ id }) => ImportRunId.make(id));
 				},
 			);
 			const publishCapture = Effect.fn("ImportsRepository.publishCapture")(function* (
@@ -1712,6 +1834,7 @@ AND o.operation_id=w."operationId" AND o.status='pending'`),
 			) {
 				const run = yield* lockProjection(scope, [
 					"pending",
+					"blocked",
 					"running",
 					"cancelling",
 					"completed",
@@ -2157,6 +2280,22 @@ AND o.operation_id=w."operationId" AND o.status='pending'`),
 				);
 				return rows.length > 0;
 			});
+			/** Frees the run's submission key, so the same request can be made again. */
+			const releaseSubmission = Effect.fn("ImportsRepository.releaseSubmission")(function* (
+				scope: IngestionScope,
+			) {
+				yield* database.run((db) =>
+					db
+						.delete(schema.idempotencyKey)
+						.where(
+							and(
+								eq(schema.idempotencyKey.userId, scope.userId),
+								sql`${schema.idempotencyKey.key} like 'import-submission:%'`,
+								sql`${schema.idempotencyKey.response}->>'runId' = ${scope.runId}`,
+							),
+						),
+				);
+			});
 			const abortAdmission = Effect.fn("ImportsRepository.abortAdmission")(function* (
 				scope: IngestionScope,
 			) {
@@ -2179,17 +2318,7 @@ AND o.operation_id=w."operationId" AND o.status='pending'`),
 					return false;
 				}
 				yield* assertPayloadsReleased(scope);
-				yield* database.run((db) =>
-					db
-						.delete(schema.idempotencyKey)
-						.where(
-							and(
-								eq(schema.idempotencyKey.userId, scope.userId),
-								sql`${schema.idempotencyKey.key} like 'import-submission:%'`,
-								sql`${schema.idempotencyKey.response}->>'runId' = ${scope.runId}`,
-							),
-						),
-				);
+				yield* releaseSubmission(scope);
 				yield* database.run((db) => db.delete(schema.importRun).where(owned(scope)));
 				return true;
 			});
@@ -2353,10 +2482,10 @@ AND o.operation_id=w."operationId" AND o.status='pending'`),
 				lockOutcomes,
 				recordOutcome,
 				registerBatch,
-				expireBlocked,
-				rejectBlocked,
+				blockDelivery,
 				deleteRunById,
 				recordRunKeys,
+				expireDelivery,
 				abortAdmission,
 				getBatchIssues,
 				reservePayload,
@@ -2364,8 +2493,8 @@ AND o.operation_id=w."operationId" AND o.status='pending'`),
 				publishCapture,
 				sealCollection,
 				startIngestion,
-				releaseBlocked,
 				runKeyEntities,
+				releaseDelivery,
 				listCleanupPins,
 				cancelIngestion,
 				settleIngestion,
@@ -2374,9 +2503,11 @@ AND o.operation_id=w."operationId" AND o.status='pending'`),
 				getStagingOwner,
 				hasStartedBatch,
 				claimSubmission,
+				listInputCopies,
 				finishActivities,
 				listRecoveryRuns,
-				createBlockedRun,
+				releaseSubmission,
+				createDeliveryRun,
 				startPayloadWrite,
 				stopPayloadWrites,
 				recordedOutcomeIds,
@@ -2392,7 +2523,9 @@ AND o.operation_id=w."operationId" AND o.status='pending'`),
 				releaseIngestionPins,
 				getRunControlForUser,
 				takeIntegrationTurns,
+				endWaitingDeliveries,
 				awaitIntegrationTurn,
+				listWaitingDeliveries,
 				findRunByAdmissionKey,
 				putSettlementActivity,
 				deleteIngestionReport,

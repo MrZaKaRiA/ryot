@@ -253,6 +253,31 @@ export class IngestionExecution extends Context.Service<IngestionExecution>()(
 					}),
 				);
 			});
+			/** Ends the deliveries still waiting for their turn among `runIds` and removes their runs. */
+			const discardWaiting = Effect.fn("IngestionExecution.discardWaiting")(function* (input: {
+				userId: UserId;
+				integrationId: IntegrationId;
+				shown: ReadonlyArray<IngestionScope["runId"]>;
+				runIds: ReadonlyArray<IngestionScope["runId"]>;
+			}) {
+				const endedAt = yield* DateTime.nowAsDate;
+				const discarded = yield* database.transaction(
+					repository
+						.endWaitingDeliveries({ ...input, endedAt })
+						.pipe(Effect.tap(() => passTurn(input))),
+				);
+				yield* Effect.forEach(
+					discarded,
+					(runId) =>
+						deleteReport({ runId, userId: input.userId }).pipe(
+							Effect.catch((error) =>
+								Effect.logWarning("An ended delivery's run was not removed", error),
+							),
+						),
+					{ discard: true, concurrency: 4 },
+				);
+				return discarded.length;
+			});
 			const retire = Effect.fn("IngestionExecution.retire")(function* (input: {
 				runId?: IngestionScope["runId"];
 				userId: IngestionScope["userId"];
@@ -287,6 +312,7 @@ export class IngestionExecution extends Context.Service<IngestionExecution>()(
 				isAbandoned,
 				deleteReport,
 				abortAdmission,
+				discardWaiting,
 				finishSettlement,
 				prepareSettlement,
 			};
