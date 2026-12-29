@@ -27,17 +27,18 @@ The maintainer alone:
 6. Work in a separate worktree, on a local branch from the newest stable tag, or from its `release/v<major>.<minor>` branch if that has newer commits. Keep the change to the fix, its tests, its documentation and its translations. Add one fragment per advisory, naming the advisory, and the reporter in `credits` unless they asked not to be named.
 7. Private forks have no CI, so test here what a pull request would: `check`, `test`, `test:integration` and the affected e2e files, `bun run mutate` on the changed rules, and the report's own steps, which must now fail while normal use still works.
 8. Stage the changed English catalogs, then translate what `bun run translations` lists until it lists nothing. Nothing checks translations after the merge.
-9. Follow steps 2 to 5 of the [`release` skill](../release/SKILL.md) for this patch version, and commit as `release: v<version>`. Then repeat `bun run check` and build the docs and the server, which read the notes.
-10. Preview the advisories from a second, throwaway worktree of the latest `main`: copy your `releases/<version>/` into it and run `bun tooling/repository/release/advisories.ts v<version>` there. Never run your own branch's copy, because an older one publishes at once. Correct the states, products and versions it reports until it passes, and note whether it will publish the advisories or leave them to the maintainer.
+9. Follow steps 2 to 5 of the [`release` skill](../release/SKILL.md) for this patch version, leaving the `--app` preview to step 10, and commit as `release: v<version>`. Then repeat `bun run check` and build the docs and the server, which read the notes.
+10. Preview the advisories and the in-app notes from a second, throwaway worktree of the latest `main`: copy your `releases/<version>/` into it and run `bun tooling/repository/release/advisories.ts v<version>` and `bun tooling/repository/release/notes.ts v<version> --app` there. Never run these two commands from your own branch: an older `advisories.ts` publishes at once, and an older `notes.ts` ignores `--app`. Correct the states, products and versions it reports until it passes, and note whether it will publish the advisories or leave them to the maintainer.
 
 ## Hand over
 
-11. Show the maintainer the diff, the test results, the rendered notes and the advisory check. Once they agree:
+11. Show the maintainer the diff, the test results, both previews of the notes and the advisory check. Once they agree:
+    - Set the date in `_release.md` to the day the release will ship and amend the release commit.
     - Push the release branch if GitHub doesn't have it: `git push origin 'v<newest>^{commit}:refs/heads/release/v<major>.<minor>'`. It holds only released code.
     - Create one private fork, on the most severe advisory, with `POST …/<id>/forks`. It can take five minutes to appear. Reporters can read the fork of their advisory, so put fixes for different reporters' advisories in one release only if the maintainer agrees that they may see each other's.
     - Push your branch to that fork only: `git push https://github.com/<fork>.git HEAD:refs/heads/<branch>`, where `<fork>` is `.private_fork.full_name` of the advisory.
     - Open the pull request there: `gh pr create --repo <fork> --base release/v<major>.<minor> --head <branch>`. Without `--repo` it would be public. Check that the URL is in the fork, and that this is its only open pull request, with the right base and diff.
-12. Ask the maintainer to merge it from the advisory page when they can watch the release, with no other `Main Publication` run active. Until step 15 is done, nothing else merges to `main`.
+12. Ask the maintainer to merge it from the advisory page when they can watch the release, with no other `Main Publication` run active. If that moves to another day, first amend the date in `_release.md` and force-push the branch to the fork. Until step 15 is done, nothing else merges to `main`.
 
 ## After the merge
 
