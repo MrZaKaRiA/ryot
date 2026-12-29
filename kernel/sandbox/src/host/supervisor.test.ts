@@ -268,7 +268,7 @@ const makeRecordingHarness = Effect.gen(function* () {
 		yield* Queue.offer(incoming, {
 			generation,
 			type: "ready",
-			seccompOnly: false,
+			missingConfinement: { seccomp: false, landlock: false },
 			heapHeadroomBytes: SANDBOX_LIMITS.sidecar.heapHeadroomBytes,
 		});
 		yield* Effect.addFinalizer(() => connectionClose);
@@ -1691,11 +1691,14 @@ supervisorTest("reuses the disposed isolate reservation on done decode", () =>
 	),
 );
 
-supervisorTest("starts when the sidecar reports seccomp alone", () =>
+supervisorTest("starts when the kernel lacks every confinement layer", () =>
 	Effect.gen(function* () {
 		const harness = yield* SupervisorTestHarness;
 		yield* withSupervisor(() => Effect.void).pipe(
-			withReadyFrame(harness, (frame) => ({ ...frame, seccompOnly: true })),
+			withReadyFrame(harness, (frame) => ({
+				...frame,
+				missingConfinement: { seccomp: true, landlock: true },
+			})),
 		);
 	}),
 );

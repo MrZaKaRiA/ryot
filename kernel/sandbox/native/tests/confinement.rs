@@ -7,7 +7,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::Command;
 
 use libc::{SYS_landlock_create_ruleset, SYS_landlock_restrict_self};
-use ryot_sandboxd::protocol::Tier;
+use ryot_sandboxd::protocol::{MissingConfinement, Tier};
 use serde_json::{Value, json};
 
 const PROBE: &str = "RYOT_CONFINEMENT_PROBE";
@@ -45,10 +45,12 @@ fn confinement_probe_child() {
         assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &mut core), 0);
         report.insert("core_limit", json!(core.rlim_max));
     }
-    let fallback = std::env::var(PROBE).as_deref() == Ok("fallback");
     assert_eq!(
         ryot_sandboxd::confine::lock_down().expect("lock down"),
-        fallback
+        MissingConfinement {
+            seccomp: false,
+            landlock: std::env::var(PROBE).as_deref() == Ok("fallback"),
+        }
     );
     if std::env::var(PROBE).as_deref() == Ok("abort") {
         std::process::abort();
@@ -334,8 +336,17 @@ fn the_sidecar_serves_while_confined_with_an_empty_environment() {
 }
 
 fn intercept(command: &mut Command, syscall: i64, errno: i32) {
+    intercept_matching(command, syscall, Vec::new(), errno);
+}
+
+fn intercept_matching(
+    command: &mut Command,
+    syscall: i64,
+    rules: Vec<seccompiler::SeccompRule>,
+    errno: i32,
+) {
     let filter: seccompiler::BpfProgram = seccompiler::SeccompFilter::new(
-        BTreeMap::from([(syscall, Vec::new())]),
+        BTreeMap::from([(syscall, rules)]),
         seccompiler::SeccompAction::Allow,
         seccompiler::SeccompAction::Errno(errno as u32),
         if cfg!(target_arch = "x86_64") {
@@ -357,20 +368,45 @@ fn intercept(command: &mut Command, syscall: i64, errno: i32) {
     }
 }
 
+/// Answers PR_GET_SECCOMP as a kernel built without seccomp does.
+fn hide_seccomp(command: &mut Command) {
+    fail_seccomp_query(command, libc::EINVAL);
+    intercept(command, libc::SYS_seccomp, libc::ENOSYS);
+}
+
+fn fail_seccomp_query(command: &mut Command, errno: i32) {
+    let query = seccompiler::SeccompCondition::new(
+        0,
+        seccompiler::SeccompCmpArgLen::Dword,
+        seccompiler::SeccompCmpOp::Eq,
+        libc::PR_GET_SECCOMP as u64,
+    )
+    .and_then(|condition| seccompiler::SeccompRule::new(vec![condition]))
+    .expect("rule");
+    intercept_matching(command, libc::SYS_prctl, vec![query], errno);
+}
+
 #[test]
-fn uses_seccomp_alone_only_when_landlock_is_missing() {
-    for missing in [false, true] {
+fn serves_without_the_protections_its_kernel_lacks() {
+    for (landlock, seccomp) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut command = support::command(Tier::Core, &[]);
-        if missing {
+        if landlock {
             intercept(&mut command, SYS_landlock_create_ruleset, libc::ENOSYS);
         }
+        if seccomp {
+            intercept(&mut command, libc::SYS_close_range, libc::ENOSYS);
+            hide_seccomp(&mut command);
+        }
         let mut sidecar = support::attach(command);
-        assert_eq!(sidecar.seccomp_only, missing);
+        assert_eq!(
+            sidecar.missing_confinement,
+            MissingConfinement { seccomp, landlock }
+        );
         assert_eq!(
             sidecar
-                .execute(Tier::Core, "export default () => 'confined'", Value::Null)
+                .execute(Tier::Core, "export default () => 'served'", Value::Null)
                 .value(),
-            json!("confined")
+            json!("served")
         );
     }
 }
@@ -381,11 +417,17 @@ fn startup_fails_when_confinement_cannot_be_applied() {
         (SYS_landlock_create_ruleset, libc::EPERM, "Landlock"),
         (SYS_landlock_create_ruleset, libc::EOPNOTSUPP, "Landlock"),
         (SYS_landlock_restrict_self, 0, "Landlock did not deny"),
+        (libc::SYS_prctl, libc::EPERM, "seccomp query failed"),
+        (libc::SYS_prctl, libc::ENOSYS, "seccomp query failed"),
         (libc::SYS_seccomp, libc::ENOSYS, "seccomp"),
         (libc::SYS_seccomp, 0, "seccomp did not deny"),
     ] {
         let mut command = support::command(Tier::Core, &[]);
-        intercept(&mut command, syscall, errno);
+        if syscall == libc::SYS_prctl {
+            fail_seccomp_query(&mut command, errno);
+        } else {
+            intercept(&mut command, syscall, errno);
+        }
         let (_ours, theirs) = std::os::unix::net::UnixStream::pair().expect("socketpair");
         let fd = std::os::fd::AsRawFd::as_raw_fd(&theirs);
         // SAFETY: dup2 only rewires the child's descriptor table.
