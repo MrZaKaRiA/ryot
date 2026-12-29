@@ -16,6 +16,10 @@ export const mutationPolicy = (
 	Context.get(endpoint.annotations, MutationPolicy) ??
 	(readMethods.has(endpoint.method) ? "read" : "write");
 
+export const OwnerSessionOnly = Context.Reference<boolean>("@ryot-io/contract/OwnerSessionOnly", {
+	defaultValue: () => false,
+});
+
 export const LogRouteTemplate = Context.Reference<boolean>("@ryot-io/contract/LogRouteTemplate", {
 	defaultValue: () => false,
 });

@@ -1,10 +1,5 @@
 import type { UserLifecycleOperationKind } from "@ryot-io/contract/modules/instance-admin/user-lifecycle";
-import type { AuthorizationContext } from "@ryot-io/contract/oauth";
-import {
-	isFirstPartyCredential,
-	OAUTH_NATIVE_CLIENT_ID,
-	OAUTH_WEB_CLIENT_ID,
-} from "@ryot-io/contract/oauth";
+import { type AuthorizationContext, isFirstPartyCredential } from "@ryot-io/contract/oauth";
 import type { UserId } from "@ryot-io/contract/schema/brands";
 import {
 	InstanceAdminInternalFailure,
@@ -14,7 +9,7 @@ import {
 import { Context, DateTime, Effect, Layer, Schema } from "effect";
 import { SecureRandom } from "effect/crypto";
 
-import { AuthService } from "#modules/accounts/auth/service";
+import { AuthService, ownerSessionId } from "#modules/accounts/auth/service";
 import { AppConfig } from "#platform/config/service";
 import { mapDatabaseErrors } from "#platform/db/errors";
 import { DatabaseSession } from "#platform/db/session";
@@ -173,15 +168,8 @@ export class UserLifecycleService extends Context.Service<UserLifecycleService>(
 					authorization: AuthorizationContext,
 					confirm: boolean,
 				) {
-					const { credential } = authorization;
-					if (
-						authorization.accessClass !== "standard" ||
-						authorization.impersonation ||
-						credential.kind !== "oauth" ||
-						!credential.sessionId ||
-						(credential.clientId !== OAUTH_WEB_CLIENT_ID &&
-							credential.clientId !== OAUTH_NATIVE_CLIENT_ID)
-					) {
+					const sessionId = ownerSessionId(authorization);
+					if (!sessionId) {
 						return { state: "denied" } as const;
 					}
 					if (config.server.deployment === "cloud") {
@@ -192,7 +180,7 @@ export class UserLifecycleService extends Context.Service<UserLifecycleService>(
 						yield* tickets.set("account-delete:" + ticket, userId, "15 minutes");
 						return { ticket, state: "cloud" } as const;
 					}
-					const session = yield* repository.sessionCreatedAt(userId, credential.sessionId);
+					const session = yield* repository.sessionCreatedAt(userId, sessionId);
 					const now = (yield* DateTime.nowAsDate).getTime();
 					if (
 						!session ||

@@ -2420,6 +2420,7 @@
 	"definition.signal-schema.integration-disabled": "Intégration en pause",
 	"definition.table-column.items": "Éléments",
 	"definition.table-column.name": "Nom",
+	"error.accounts.owner-session-required": "Pour cela, connectez-vous à votre propre compte sur le site ou dans l’application Ryot.",
 	"error.accounts.reset-link-failed": "Impossible de créer le lien de réinitialisation du mot de passe. Réessayez.",
 	"error.accounts.reset-link-in-progress": "Un lien de réinitialisation du mot de passe est déjà en cours de création pour cet utilisateur. Réessayez dans un instant.",
 	"error.accounts.reset-link-timed-out": "La création du lien de réinitialisation du mot de passe a pris trop de temps. Réessayez.",

@@ -2420,6 +2420,7 @@
 	"definition.signal-schema.integration-disabled": "Integração pausada",
 	"definition.table-column.items": "Itens",
 	"definition.table-column.name": "Nome",
+	"error.accounts.owner-session-required": "Para o fazer, entre na sua própria conta no site ou na aplicação do Ryot.",
 	"error.accounts.reset-link-failed": "Não foi possível criar o link de reposição de palavra-passe. Tente novamente.",
 	"error.accounts.reset-link-in-progress": "Já está a ser criado um link de reposição de palavra-passe para este utilizador. Tente novamente em breve.",
 	"error.accounts.reset-link-timed-out": "A criação do link de reposição de palavra-passe demorou demais. Tente novamente.",
