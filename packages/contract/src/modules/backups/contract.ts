@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 
 import { AuthMiddleware } from "../../auth-middleware";
-import { MutationPolicy } from "../../http-annotations";
+import { MutationPolicy, OwnerSessionOnly } from "../../http-annotations";
 import { BackupRunId } from "../../schema/brands";
 import { DownloadUrlResponse } from "../../schema/downloads";
 import {
@@ -63,6 +63,7 @@ export const BackupsGroup = HttpApiGroup.make("backups")
 			],
 		}).annotate(OpenApi.Description, "Starts a backup restore"),
 	)
+	.annotateEndpoints(OwnerSessionOnly, true)
 	.middleware(AuthMiddleware);
 
 export const BackupDownloadsGroup = HttpApiGroup.make("backupDownloads")

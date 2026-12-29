@@ -7,11 +7,12 @@ import {
 	AuthRateLimited,
 	CurrentUser,
 	DemoOperationProtected,
+	OwnerSessionRequired,
 	UserInitializing,
 	WriteAccessDenied,
 } from "@ryot-io/contract/auth-middleware";
 import { DbError, unknownToDbError } from "@ryot-io/contract/errors";
-import { mutationPolicy } from "@ryot-io/contract/http-annotations";
+import { mutationPolicy, OwnerSessionOnly } from "@ryot-io/contract/http-annotations";
 import type {
 	ChangePasswordBody,
 	ChangePasswordState,
@@ -32,7 +33,6 @@ import {
 	getOAuthIssuer,
 	getOAuthResource,
 	INTERFACE_LOCALE_HEADER,
-	isFirstPartyCredential,
 	OAUTH_BROWSER_EXTENSION_CLIENT_ID,
 	OAUTH_DEMO_WEB_CLIENT_ID,
 	OAUTH_LOGIN_PATH,
@@ -54,6 +54,7 @@ import {
 	AdminMiddleware,
 	AuthUnauthorized,
 } from "@ryot-io/instance-contract/admin-auth";
+import { kernelMessage } from "@ryot-io/kernel-messages/message";
 import { createSha256Hasher } from "@ryot-io/ts-utils/crypto";
 import { betterAuth, type BetterAuthPlugin } from "better-auth";
 import {
@@ -101,6 +102,18 @@ import { AuthRepository, PASSWORD_RESET_IDENTIFIER_PREFIX } from "./repository";
 import { captureResetLink, deliverResetLink, type ResetCaptureTransport } from "./reset-capture";
 import { makeSessionCreationGate } from "./session-gate";
 import { userInitializationPlugin } from "./user-initialization-plugin";
+
+export const ownerSessionId = ({
+	credential,
+	accessClass,
+	impersonation,
+}: AuthorizationContextValue) =>
+	accessClass === "standard" &&
+	impersonation === undefined &&
+	credential.kind === "oauth" &&
+	(credential.clientId === OAUTH_WEB_CLIENT_ID || credential.clientId === OAUTH_NATIVE_CLIENT_ID)
+		? credential.sessionId
+		: undefined;
 
 const RESET_LINK_TIMEOUT_MS = 10_000;
 const RESET_PASSWORD_TOKEN_TTL_SECONDS = 30 * 60;
@@ -1005,18 +1018,11 @@ export class AuthService extends Context.Service<AuthService>()(
 				authorization: AuthorizationContextValue,
 				input: ChangePasswordBody,
 			): Effect.fn.Return<ChangePasswordState, DbError> {
-				const { credential, accessClass, impersonation } = authorization;
+				const sessionId = ownerSessionId(authorization);
 				const stored = config.users.disableLocalAuth
 					? null
 					: yield* repository.findCredential(userId);
-				if (
-					stored === null ||
-					impersonation !== undefined ||
-					accessClass !== "standard" ||
-					credential.kind !== "oauth" ||
-					credential.sessionId === undefined ||
-					!isFirstPartyCredential(credential)
-				) {
+				if (!sessionId || stored === null) {
 					return "denied";
 				}
 				const attempts = `auth:password-change:${userId}`;
@@ -1034,7 +1040,7 @@ export class AuthService extends Context.Service<AuthService>()(
 					repository.replacePassword({
 						userId,
 						accountId: stored.id,
-						keepSessionId: credential.sessionId,
+						keepSessionId: sessionId,
 						password: yield* Effect.promise(() => password.hash(input.newPassword)),
 					}),
 				);
@@ -1208,6 +1214,11 @@ export const makeAuthMiddleware = (
 			const policy = mutationPolicy(endpoint);
 			if (authorization.accessClass === "demo" && policy === "write") {
 				return yield* new DemoOperationProtected({ reason: { code: "demo-operation-protected" } });
+			}
+			if (Context.get(endpoint.annotations, OwnerSessionOnly) && !ownerSessionId(authorization)) {
+				return yield* new OwnerSessionRequired({
+					reason: kernelMessage("error.accounts.owner-session-required"),
+				});
 			}
 			if (policy !== "read" && authorization.writeAccess !== "unattended") {
 				return yield* new WriteAccessDenied({

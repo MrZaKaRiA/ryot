@@ -2420,6 +2420,7 @@
 	"definition.signal-schema.integration-disabled": "Integración en pausa",
 	"definition.table-column.items": "Elementos",
 	"definition.table-column.name": "Nombre",
+	"error.accounts.owner-session-required": "Para hacerlo, inicia sesión con tu propia cuenta en el sitio web o la aplicación de Ryot.",
 	"error.accounts.reset-link-failed": "No se ha podido crear el enlace de restablecimiento de contraseña. Vuelve a intentarlo.",
 	"error.accounts.reset-link-in-progress": "Ya se está creando un enlace de restablecimiento de contraseña para este usuario. Vuelve a intentarlo dentro de un momento.",
 	"error.accounts.reset-link-timed-out": "Se ha tardado demasiado en crear el enlace de restablecimiento de contraseña. Vuelve a intentarlo.",

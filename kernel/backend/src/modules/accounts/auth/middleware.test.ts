@@ -7,6 +7,8 @@ import {
 	UserInitializing,
 	WriteAccessDenied,
 } from "@ryot-io/contract/auth-middleware";
+import { AccountGroup } from "@ryot-io/contract/modules/account/contract";
+import { BackupsGroup } from "@ryot-io/contract/modules/backups/contract";
 import { EntitiesGroup } from "@ryot-io/contract/modules/entities/contract";
 import {
 	READ_ONLY_FRAME_HEADER,
@@ -26,6 +28,7 @@ import { it } from "@ryot-io/testing/effect-test";
 import { verifyBearerToken } from "better-auth/oauth2";
 import { Effect, Exit, Redacted } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { HttpApiEndpoint } from "effect/http-api";
 
 import {
 	credentialFromHeaders,
@@ -335,13 +338,13 @@ it.effect("rejects authenticated writes while a lifecycle operation is active", 
 
 const request = (
 	accessClass: "demo" | "standard",
-	endpoint:
-		| typeof PluginsGroup.endpoints.events
-		| typeof PluginsGroup.endpoints.install
-		| typeof RyotQLGroup.endpoints.describe
-		| typeof EntitiesGroup.endpoints.saveEditor,
+	endpoint: HttpApiEndpoint.Top,
 	writeAccess: WriteAccess = "unattended",
 	readOnlyFrame = false,
+	identity?: Pick<
+		Effect.Success<ReturnType<typeof resolveCredential>>["authorization"],
+		"credential" | "impersonation"
+	>,
 ) => {
 	let handlerCalled = false;
 	const middleware = makeAuthMiddleware(
@@ -350,7 +353,7 @@ const request = (
 			oauthUser: () =>
 				Effect.succeed({
 					...resolvedOAuth,
-					authorization: { ...resolvedOAuth.authorization, accessClass, writeAccess },
+					authorization: { ...resolvedOAuth.authorization, ...identity, accessClass, writeAccess },
 				}),
 		},
 		{ isActive: () => Effect.succeed(false) },
@@ -376,6 +379,48 @@ const request = (
 		);
 	return { effect, handlerCalled: () => handlerCalled };
 };
+
+it.effect("requires an owner session for API key management and backup operations", () =>
+	Effect.gen(function* () {
+		for (const endpoint of [
+			AccountGroup.endpoints.createApiKey,
+			AccountGroup.endpoints.revokeApiKey,
+			BackupsGroup.endpoints.createExport,
+			BackupsGroup.endpoints.createRestore,
+			BackupsGroup.endpoints.createDownloadTicket,
+			BackupsGroup.endpoints.deleteRun,
+		]) {
+			const delegated = request("standard", endpoint, "unattended", false, {
+				credential: { kind: "oauth", sessionId: "session", clientId: "connected-app" },
+			});
+			expect(yield* Effect.flip(delegated.effect)).toMatchObject({ _tag: "OwnerSessionRequired" });
+			expect(delegated.handlerCalled()).toBe(false);
+		}
+	}),
+);
+
+it.effect("only allows the signed-in owner to authorize a backup download", () =>
+	Effect.gen(function* () {
+		const ticket = BackupsGroup.endpoints.createDownloadTicket;
+		const credential = { ...resolvedOAuth.authorization.credential, sessionId: "session" };
+		for (const denied of [
+			request("standard", ticket),
+			request("demo", ticket, "unattended", false, { credential }),
+			request("standard", ticket, "unattended", false, {
+				impersonation: { expiresAt: 1_800_000_000_000 },
+				credential: { ...credential, clientId: OAUTH_IMPERSONATION_WEB_CLIENT_ID },
+			}),
+		]) {
+			expect(yield* Effect.flip(denied.effect)).toMatchObject({ _tag: "OwnerSessionRequired" });
+		}
+		for (const clientId of ["ryot-web", "ryot-native"]) {
+			const owner = request("standard", ticket, "unattended", false, {
+				credential: { ...credential, clientId },
+			});
+			expect((yield* owner.effect).status).toBe(204);
+		}
+	}),
+);
 
 it.effect("blocks protected endpoints for demo credentials before their handlers run", () =>
 	Effect.gen(function* () {
