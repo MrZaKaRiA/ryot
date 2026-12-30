@@ -32,6 +32,14 @@ release with its own notes. Agents cut releases with the
 Pre-release tags such as `v11.1.0-beta.1` need no preparation, and an administrator pushes them by
 hand. Their notes list the fragments still in `.changes/`, which stay there for the stable release.
 
+### Maintenance branches
+
+A maintenance branch exists only while it holds work that no tag has. Create it from the newest
+stable tag of its line when a fix needs it. Delete it once its last commit is tagged, the release's
+`Main Publication` run has succeeded, `main` has what it needs from it, and no open pull request
+targets it, because GitHub closes those. A rerun of the release needs the branch while the tag isn't
+on `main`. The tags keep every release. Rulesets let only administrators delete these branches.
+
 ## Tagging and advisories
 
 `release-tag.yml` runs `untagged.ts`, which finds the one directory in `releases/` without a tag;
@@ -61,8 +69,9 @@ minor release gets fixes by default; [`SECURITY.md`](../../../SECURITY.md) state
 
 The fix and the prepared release go into one pull request in the advisory's
 [temporary private fork](https://docs.github.com/en/code-security/tutorials/fix-reported-vulnerabilities/collaborate-in-a-fork).
-There, GitHub runs no workflows and applies no branch rules, and merges every open pull request of
-the advisory at once. Publishing the advisory deletes the fork.
+There, GitHub runs no workflows, so the required checks never finish and an administrator bypasses
+the branch rules to merge. It merges every open pull request of the advisory at once. Publishing the
+advisory deletes the fork.
 
 The merge makes the fix public. It adds `releases/<version>/` to the maintenance branch, so it also
 starts the tag, the release run and then the advisories. A release run takes about 35 minutes, and
