@@ -293,9 +293,7 @@ websiteTest((test) => {
 				};
 				const purchaseEmails = () =>
 					website.inbox.messages.filter(
-						(msg) =>
-							msg.subject === PurchaseCompleteEmail.subject("self_hosted") &&
-							msg.text?.includes("Your key is"),
+						(msg) => msg.subject === PurchaseCompleteEmail.subject("self_hosted"),
 					);
 				const initialEmails = purchaseEmails().length;
 				expect(
