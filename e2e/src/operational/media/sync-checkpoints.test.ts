@@ -127,10 +127,18 @@ describe("Media sync checkpoints at scale", () => {
 					} else {
 						expect(eventIds).toEqual(firstEventIds);
 					}
+					// The scheduled sync can start a run of its own at any time.
+					const requests = [...upstream.requests];
+					const { items: runs } = yield* listIntegrationImportRuns(
+						client,
+						integration.id,
+						undefined,
+						100,
+					);
 					for (const snapshot of ["/api/me", "/api/me/items-in-progress"]) {
-						expect(upstream.requests.filter(({ path }) => path === snapshot)).toHaveLength(
-							round + 1,
-						);
+						const fetches = requests.filter(({ path }) => path === snapshot).length;
+						expect(fetches).toBeGreaterThanOrEqual(completedRuns.size);
+						expect(fetches).toBeLessThanOrEqual(runs.length);
 					}
 					yield* Console.log(
 						yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({

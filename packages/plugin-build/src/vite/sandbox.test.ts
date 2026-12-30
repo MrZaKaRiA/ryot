@@ -247,4 +247,54 @@ describe("Sandbox ESM package build", () => {
 				expect(unsafe.reason).toBe("invalid-input");
 			}),
 	);
+
+	harness.effect("drops unused library values but keeps what a plugin's own functions do", () =>
+		Effect.gen(function* () {
+			const [module] = yield* buildSandboxEsmPackage({
+				outputFile: "module.mjs",
+				entries: [{ path: "entry.ts" }],
+				pureImports: new Set(["library"]),
+				approvedExternalSpecifiers: new Set(["library"]),
+				sources: [
+					{
+						path: "entry.ts",
+						contents: `
+import { make } from "library";
+export const registry: unknown[] = [];
+const register = (value: unknown) => registry.push(value);
+const base = make.nested("unused-member");
+const piped = base.pipe(make("unused-pipe"));
+class Unused extends make("unused-class")<string>() {}
+const registered = register("own-call");
+const appended = registry.push("own-method");
+const wrapped = make(register("own-argument"));
+const chained = make(register("own-chained-argument")).pipe(make("chained"));
+const counts = { assigned: 0, updated: 0, deleted: 0 };
+const assigned = make(counts.assigned = 1).pipe(make("chained"));
+const updated = make(counts.updated++).pipe(make("chained"));
+const deleted = make(delete counts.deleted).pipe(make("chained"));
+const tagged = make(register\`own-tag\`).pipe(make("chained"));
+const writer = { pipe: () => registry.push("own-pipe") };
+const written = writer.pipe();
+const scoped = make(class { static { const make = register; const shadowed = make("own-shadow"); } });
+export const used = make("used");
+`,
+					},
+				],
+			});
+			const javascript = module?.javascript.split("//# sourceMappingURL")[0] ?? "";
+			expect(javascript).not.toContain("unused-");
+			expect(javascript).toContain('register("own-call")');
+			expect(javascript).toContain('registry.push("own-method")');
+			expect(javascript).toContain('register("own-argument")');
+			expect(javascript).toContain('register("own-chained-argument")');
+			expect(javascript).toContain("counts.assigned = 1");
+			expect(javascript).toContain("counts.updated++");
+			expect(javascript).toContain("delete counts.deleted");
+			expect(javascript).toContain("register`own-tag`");
+			expect(javascript).toContain('"own-pipe"');
+			expect(javascript).toContain('"own-shadow"');
+			expect(javascript).toContain('make("used")');
+		}),
+	);
 });
