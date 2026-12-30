@@ -12,7 +12,7 @@ import { ryotqlDocumentNodes } from "../../tests/ryotql-test-utils";
 import definition from "./media-monitoring-targets.sandbox";
 
 const { manifest } = definition;
-const startedAt = "2026-12-28T00:00:00.000Z";
+const sweep = { endedAiringShowIds: ["airing-show"], startedAt: "2026-12-28T00:00:00.000Z" };
 
 describe("media monitoring targets", () => {
 	it.live(
@@ -46,14 +46,13 @@ describe("media monitoring targets", () => {
 				expect(
 					yield* runSandboxTestScript(
 						definition,
-						{ startedAt, limit: 100, after: "targets-cursor" },
+						{ limit: 100, page: { ...sweep, after: "targets-cursor" } },
 						host,
 						execution,
 					),
 				).toEqual({
 					output: {
-						startedAt,
-						nextCursor: "next-targets",
+						next: { ...sweep, after: "next-targets" },
 						items: [
 							{
 								entityId: "entity-a",
@@ -75,7 +74,13 @@ describe("media monitoring targets", () => {
 					},
 				});
 				const nodes = ryotqlDocumentNodes(documents[0]);
-				for (const field of ["relationshipSchemaSlug", "ownership", "providerId", "externalId"]) {
+				for (const field of [
+					"airing-show",
+					"relationshipSchemaSlug",
+					"ownership",
+					"providerId",
+					"externalId",
+				]) {
 					expect(nodes).toContain(field);
 				}
 				expect(nodes).not.toContainEqual(
