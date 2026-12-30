@@ -5,14 +5,13 @@ sidebar:
   order: 1
 ---
 
-## Ask a question
+## Ask a question or suggest a feature
 
 Join the [Ryot Discord server](https://discord.gg/D9XTg2a7R8). It's the quickest way to get help
 with setup and to talk with other people who use Ryot.
 
-You can also start a thread in
-[GitHub Discussions](https://github.com/ignisda/ryot/discussions) for questions and ideas that
-others might search for later.
+You can also [open a GitHub issue](https://github.com/ignisda/ryot/issues) to ask a question
+or suggest a feature.
 
 ## Report a bug
 
@@ -30,7 +29,7 @@ Remove passwords, API keys and other private details before you post logs.
 
 ## Report a security problem
 
-Don't open a public issue or discussion.
+Don't post security problems in a public issue or on Discord.
 [Report it privately on GitHub](https://github.com/IgnisDa/ryot/security/advisories/new) instead. The
 [security policy](https://github.com/IgnisDa/ryot/blob/main/SECURITY.md) says what to include.
 
