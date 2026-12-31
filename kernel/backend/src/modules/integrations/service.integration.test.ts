@@ -34,6 +34,7 @@ import { IngestionExecution } from "#modules/imports/execution-service";
 import { ingestionTestRun, ingestionTestScope } from "#modules/imports/ingestion.test-support";
 import { IntegrationIngestion } from "#modules/imports/integration-ingestion";
 import { IngestionRetirement } from "#modules/imports/retirement-service";
+import { toWorkflowError } from "#modules/imports/runtime/workflow-errors";
 import { ImportsService } from "#modules/imports/service";
 import { mutationAdmissionTestLayer } from "#modules/mutations/admission.test-support";
 import { OAuthConnectionsService } from "#modules/oauth-connections/service";
@@ -765,72 +766,83 @@ describe("handleWebhook", () => {
 		provider: "example-sink",
 		pluginInstallationId: "example-installation-id",
 	});
-	withLayer(() =>
-		makeServiceLayer({
-			dependencies: () => ({
-				repository: {
-					getUserDisableIntegrations: () => Effect.succeed(false),
-					getByWebhookToken: () => Effect.succeed(admissionIntegration),
-				},
-				ingestion: {
-					admitDelivery: () =>
-						Effect.fail(
-							new DbError({
-								code: "23514",
-								message: "private-database-message",
-								constraint: "import_run_block_check",
-							}),
-						),
-				},
-				catalog: {
-					resolveOwnedIntegration: () =>
-						Effect.succeed({
-							script: null,
-							source: {
-								...systemPlugin("example"),
-								entitlement: null,
-								slug: "example-sink",
-								capability: "webhook",
-								scriptSlug: "example-webhook",
-								settingsSchema: { fields: {} },
-								name: { key: "test.example-sink", namespace: "example-plugin" },
-								description: { key: "test.example-sink", namespace: "example-plugin" },
-							},
-						}),
-				},
-			}),
-		}),
-	).effect("logs admission constraint failures without request or database contents", () =>
-		Effect.gen(function* () {
-			const messages: unknown[] = [];
-			const logger = Logger.make<unknown, void>((entry) => {
-				messages.push(entry.message);
-			});
-			const service = yield* IntegrationsService;
-			const error = yield* Effect.flip(
-				service.handleWebhook({
-					rawBody: "private-webhook-body",
-					contentType: "application/json",
-					webhookToken: IntegrationWebhookToken.make("private-webhook-token"),
-				}),
-			).pipe(Effect.provideService(Logger.CurrentLoggers, new Set([logger])));
-
-			expect(error).toMatchObject({
-				_tag: "IntegrationRequestError",
-				reason: { code: "queue-unavailable", operation: "integration-delivery-admission" },
-			});
-			expect(messages).toEqual([
-				[
-					"Integration delivery admission failed",
-					{
-						code: "23514",
-						constraint: "import_run_block_check",
-						integrationId: admissionIntegration.id,
+	const constraintFailure = new DbError({
+		code: "23514",
+		message: "private-database-message",
+		constraint: "import_run_block_check",
+	});
+	const loggedConstraint = { code: "23514", constraint: "import_run_block_check" };
+	for (const { name, error, logged } of [
+		{
+			error: constraintFailure,
+			logged: loggedConstraint,
+			name: "constraint failures without request or database contents",
+		},
+		{
+			logged: loggedConstraint,
+			error: toWorkflowError(constraintFailure),
+			name: "constraint failures of a stored payload without database contents",
+		},
+		{
+			name: "why Ryot refused the delivery",
+			logged: { message: "Installation ingestion owner has retired" },
+			error: new DbError({ message: "Installation ingestion owner has retired" }),
+		},
+	]) {
+		withLayer(() =>
+			makeServiceLayer({
+				dependencies: () => ({
+					ingestion: { admitDelivery: () => Effect.fail(error) },
+					repository: {
+						getUserDisableIntegrations: () => Effect.succeed(false),
+						getByWebhookToken: () => Effect.succeed(admissionIntegration),
 					},
-				],
-			]);
-		}),
-	);
+					catalog: {
+						resolveOwnedIntegration: () =>
+							Effect.succeed({
+								script: null,
+								source: {
+									...systemPlugin("example"),
+									entitlement: null,
+									slug: "example-sink",
+									capability: "webhook",
+									scriptSlug: "example-webhook",
+									settingsSchema: { fields: {} },
+									name: { key: "test.example-sink", namespace: "example-plugin" },
+									description: { key: "test.example-sink", namespace: "example-plugin" },
+								},
+							}),
+					},
+				}),
+			}),
+		).effect(`logs ${name}`, () =>
+			Effect.gen(function* () {
+				const messages: unknown[] = [];
+				const logger = Logger.make<unknown, void>((entry) => {
+					messages.push(entry.message);
+				});
+				const service = yield* IntegrationsService;
+				const failure = yield* Effect.flip(
+					service.handleWebhook({
+						rawBody: "private-webhook-body",
+						contentType: "application/json",
+						webhookToken: IntegrationWebhookToken.make("private-webhook-token"),
+					}),
+				).pipe(Effect.provideService(Logger.CurrentLoggers, new Set([logger])));
+
+				expect(failure).toMatchObject({
+					_tag: "IntegrationRequestError",
+					reason: { code: "queue-unavailable", operation: "integration-delivery-admission" },
+				});
+				expect(messages).toEqual([
+					[
+						"Integration delivery admission failed",
+						{ ...logged, integrationId: admissionIntegration.id },
+					],
+				]);
+			}),
+		);
+	}
 
 	withLayer(() =>
 		makeServiceLayer({
