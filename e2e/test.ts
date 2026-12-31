@@ -2,7 +2,7 @@ import { availableParallelism } from "node:os";
 
 import { BunRuntime } from "@effect/platform-bun";
 import { runTests } from "@ryot-io/testing/runner";
-import { takeSuiteTurn } from "@ryot-io/testing/suite-turn";
+import { takeSuiteTurn, takeWorktreeTurn } from "@ryot-io/testing/suite-turn";
 import { Config, Effect, FileSystem, Option, Path, Result } from "effect";
 
 import setup, { prepareE2e } from "./global-setup";
@@ -38,7 +38,7 @@ const files = (roots.get(suite ?? "") ?? [])
 if (
 	!files.length ||
 	requested.some((file) => !files.includes(file)) ||
-	(args.length && !requested.length)
+	(!requested.length && options.some((option) => !option.startsWith("--")))
 ) {
 	throw new Error(
 		`Select .test.ts files belonging to the ${suite} suite, or omit arguments to run the suite`,
@@ -65,6 +65,7 @@ const benchmarkReports = Effect.gen(function* () {
 const library = files.filter(
 	(file) => file.endsWith("/library-check.test.ts") || file.endsWith("/warm-writes.test.ts"),
 );
+const wholeSuite = requested.length === 0;
 const isolated = suite === "perf" || suite === "operational";
 const batches = isolated
 	? files.filter((file) => !library.includes(file)).map((file) => [file])
@@ -75,7 +76,8 @@ if (library.length) {
 
 BunRuntime.runMain(
 	Effect.gen(function* () {
-		yield* takeSuiteTurn("alone");
+		yield* takeWorktreeTurn("e2e");
+		yield* takeSuiteTurn(isolated || wholeSuite ? "all" : "one");
 		const target = yield* Config.option(
 			Config.all({
 				url: Config.String("E2E_TARGET_URL"),
@@ -128,8 +130,8 @@ BunRuntime.runMain(
 						groups.map(({ pages, files: groupFiles }) =>
 							runTests({
 								timeout: 180_000,
-								args: [...groupFiles, ...options],
 								env: pages ? { ...env, E2E_PAGES_OPEN: "true" } : env,
+								args: [...groupFiles, "--timings=timings.json", ...options],
 								workers: Math.min(6, Math.max(1, Math.floor(availableParallelism() / 2))),
 							}),
 						),
