@@ -1,6 +1,6 @@
 import type { TrackerWrite } from "@ryot-io/contract/modules/applications/trackers";
 import { randomUuid } from "@ryot-io/testing/random";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 
 import {
 	createAuthenticatedClient,
@@ -409,7 +409,7 @@ it.live("undo retires added questions and preserves the answers recorded since r
 	}),
 );
 
-it.live("keeps a retried Today note once in the owner's journal and history", () =>
+it.live("keeps a retried note once in the journal and history when its device is ahead", () =>
 	Effect.gen(function* () {
 		const { client } = yield* createAuthenticatedClient();
 		const other = yield* createAuthenticatedClient();
@@ -418,9 +418,9 @@ it.live("keeps a retried Today note once in the owner's journal and history", ()
 			dayName: "Day",
 			noteName: "Note",
 			note: "First light",
-			submittedAt: nowIso(),
 			journalName: "Journal",
 			idempotencyKey: yield* randomUuid,
+			submittedAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { days: 1 })),
 		};
 		const saved = yield* apps.addJournalNote({ payload });
 		expect(yield* apps.addJournalNote({ payload })).toEqual(saved);
