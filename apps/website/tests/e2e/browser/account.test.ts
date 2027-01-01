@@ -6,8 +6,24 @@ import { Effect, Schema } from "effect";
 import { fromPromise } from "../../../app/server/effect.server";
 import { openWebsiteBrowser } from "../support/browser";
 import { readLoginCode, signInThroughWebsite, startWebsite } from "../support/harness";
-import { deliverPaddleEvent } from "../support/payments";
+import { deliverPaddleEvent, deliverPolarEvent } from "../support/payments";
 import { websiteTest } from "../support/test";
+
+const signedInBrowser = Effect.fn(function* (
+	website: Effect.Success<ReturnType<typeof startWebsite>>,
+	email: string,
+) {
+	const cookie = yield* signInThroughWebsite(website, email);
+	const page = yield* openWebsiteBrowser();
+	yield* fromPromise(() =>
+		page
+			.context()
+			.addCookies([
+				{ name: "WebsiteAuth", url: website.origin, value: cookie.slice("WebsiteAuth=".length) },
+			]),
+	);
+	return page;
+});
 
 websiteTest((test) => {
 	test.effect(
@@ -115,6 +131,7 @@ websiteTest((test) => {
 			);
 			yield* fromPromise(() => page.goBack());
 			yield* fromPromise(() => page.waitForURL("**/me"));
+			yield* fromPromise(() => page.getByRole("button", { name: "Choose yearly" }).waitFor());
 			yield* fromPromise(() => page.getByRole("button", { name: "Sign out" }).click());
 			yield* fromPromise(() => page.waitForURL("**/#start-here"));
 			yield* fromPromise(() => page.goto(`${website.origin}/me`));
@@ -122,23 +139,60 @@ websiteTest((test) => {
 		}),
 	);
 
-	test.effect("opens Paddle once for a signed-in choice and lets the customer change plans", () =>
+	test.effect(
+		"waits for Polar fulfillment across reloads and shows the plan without another checkout",
+		() =>
+			Effect.gen(function* () {
+				const website = yield* startWebsite({ polar: true });
+				const email = "buyer@ryot.test";
+				const page = yield* signedInBrowser(website, email);
+				yield* fromPromise(() =>
+					page.route("https://checkout.example/**", (route) => route.fulfill({ body: "" })),
+				);
+				yield* fromPromise(() => page.goto(website.origin));
+				yield* fromPromise(() =>
+					page.getByRole("button", { exact: true, name: "Self-hosted" }).click(),
+				);
+				yield* fromPromise(() => page.getByRole("link", { name: "Choose lifetime" }).click());
+				yield* fromPromise(() => page.waitForURL("https://checkout.example/**"));
+				const checkoutId = new URL(page.url()).pathname.slice(1);
+				website.setCheckoutStatus(checkoutId, "succeeded");
+				const checkout = yield* Schema.decodeUnknownEffect(
+					Schema.Struct({ success_url: Schema.String }),
+				)(website.subscriptions.requests[0].body);
+				const returnUrl = checkout.success_url.replace("{CHECKOUT_ID}", checkoutId);
+				const other = yield* signedInBrowser(website, "other@ryot.test");
+				yield* fromPromise(() => other.goto(returnUrl));
+				yield* fromPromise(() => other.getByRole("button", { name: "Choose yearly" }).waitFor());
+
+				yield* fromPromise(() => page.goto(returnUrl));
+				const status = page.getByRole("main").getByRole("status");
+				yield* fromPromise(() => status.waitFor());
+				expect(
+					yield* fromPromise(() => page.getByRole("button", { name: /^Choose / }).count()),
+				).toBe(0);
+				yield* fromPromise(() => page.reload());
+				yield* fromPromise(() => status.waitFor());
+				const paid = yield* deliverPolarEvent(website.origin, {
+					checkoutId,
+					plan: "lifetime",
+					providerCustomerId: "polar-buyer",
+					customerId: yield* website.customerIdFor(email),
+				});
+				expect(paid.status).toBe(200);
+				yield* fromPromise(() => page.getByRole("heading", { name: "Pro key" }).waitFor());
+				expect(page.url()).toBe(website.origin + "/me");
+				yield* fromPromise(() => page.goto(returnUrl));
+				yield* fromPromise(() => page.getByRole("heading", { name: "Pro key" }).waitFor());
+				expect(yield* fromPromise(() => status.count())).toBe(0);
+			}),
+	);
+
+	test.effect("lets buyers change Paddle plans and updates after checkout", () =>
 		Effect.gen(function* () {
 			const website = yield* startWebsite();
 			const email = "purchase@ryot.test";
-			const cookie = yield* signInThroughWebsite(website, email);
-			const page = yield* openWebsiteBrowser();
-			yield* fromPromise(() =>
-				page
-					.context()
-					.addCookies([
-						{
-							name: "WebsiteAuth",
-							url: website.origin,
-							value: cookie.slice("WebsiteAuth=".length),
-						},
-					]),
-			);
+			const page = yield* signedInBrowser(website, email);
 			yield* fromPromise(() => page.goto(website.origin));
 			yield* fromPromise(() => page.getByRole("link", { name: "Choose monthly" }).click());
 			const paddle = page.locator("body[data-paddle-checkout]");
@@ -159,6 +213,7 @@ websiteTest((test) => {
 					Schema.Struct({
 						transactionId: Schema.String,
 						customer: Schema.Struct({ email: Schema.String }),
+						settings: Schema.Struct({ successUrl: Schema.String }),
 					}),
 				),
 			)(checkoutData);
@@ -171,6 +226,17 @@ websiteTest((test) => {
 					items: [{ quantity: 1, price_id: "pri_01kzgt9sztgq4jrd6sc408mbse" }],
 				},
 			});
+			yield* fromPromise(() => page.goto(checkout.settings.successUrl));
+			const status = page.getByRole("main").getByRole("status");
+			yield* fromPromise(() => status.waitFor());
+			yield* fromPromise(() => page.getByRole("link", { name: "Your account" }).click());
+			yield* fromPromise(() => page.waitForURL("**/me"));
+			yield* fromPromise(() => status.waitFor());
+			yield* fromPromise(() => page.reload());
+			yield* fromPromise(() => status.waitFor());
+			expect(yield* fromPromise(() => page.getByRole("button", { name: /^Choose / }).count())).toBe(
+				0,
+			);
 			const paid = yield* deliverPaddleEvent(website.origin, {
 				customerId,
 				plan: "lifetime",
@@ -178,7 +244,6 @@ websiteTest((test) => {
 				providerCustomerId: "purchase-paddle-customer",
 			});
 			expect(paid.status).toBe(200);
-			yield* fromPromise(() => page.reload());
 			yield* fromPromise(() => page.getByRole("heading", { name: "Self-hosted" }).waitFor());
 			yield* fromPromise(() => page.getByText("Lifetime", { exact: true }).waitFor());
 			yield* fromPromise(() => page.getByRole("heading", { name: "Pro key" }).waitFor());

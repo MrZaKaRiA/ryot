@@ -29,6 +29,9 @@ const polarCheckout = z.object({
 	url: z.url({ protocol: /^https$/ }),
 });
 
+const checkoutSuccessUrl = (id: string) =>
+	`${getServerVariables().FRONTEND_URL}/me?checkout_id=${id}`;
+
 const paddleCheckout = Effect.fn(function* (
 	customer: Customer,
 	priceId: string,
@@ -62,7 +65,7 @@ const paddleCheckout = Effect.fn(function* (
 		customer_id: customer.paddleCustomerId ?? undefined,
 	});
 	if (result.status === "draft" || result.status === "ready") {
-		return { url: null, id: result.id };
+		return { id: result.id, successUrl: checkoutSuccessUrl(providerId(result.id)) };
 	}
 	return undefined;
 });
@@ -97,8 +100,8 @@ const polarCheckoutFor = Effect.fn(function* (
 	result ??= yield* checkout(path, "POST", {
 		customer_email: customer.email,
 		external_customer_id: customer.id,
+		success_url: checkoutSuccessUrl("{CHECKOUT_ID}"),
 		customer_id: customer.polarCustomerId ?? undefined,
-		success_url: `${getServerVariables().FRONTEND_URL}/me`,
 		products: [productId, ...products.filter((id) => id !== productId)],
 	});
 	if (result.status === "open") {

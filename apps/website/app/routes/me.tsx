@@ -1,7 +1,15 @@
 import { CheckoutEventNames, type Paddle } from "@paddle/paddle-js";
 import { Effect } from "effect";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Form, useFetcher, useLoaderData, useRevalidator, useSearchParams } from "react-router";
+import { type ReactNode, useCallback, useEffect, useRef, useState, useTransition } from "react";
+import {
+	Form,
+	Link,
+	useFetcher,
+	useLoaderData,
+	useRevalidator,
+	useSearchParams,
+} from "react-router";
+import { $path } from "safe-routes";
 import { withQuery } from "ufo";
 
 import { loadAccount, updateAccount } from "~/features/account/account.server";
@@ -22,8 +30,9 @@ export const meta = () => {
 
 type AccountData = Route.ComponentProps["loaderData"];
 
-const Notice = (props: { body: string; title: string }) => {
-	const revalidator = useRevalidator();
+const Notice = (props: { title: string; body: ReactNode }) => {
+	const { revalidate } = useRevalidator();
+	const [refreshing, startRefresh] = useTransition();
 	return (
 		<div role="status" className="notice">
 			<p>
@@ -31,32 +40,50 @@ const Notice = (props: { body: string; title: string }) => {
 			</p>
 			<button
 				type="button"
+				disabled={refreshing}
 				className="btn btn-secondary"
-				disabled={revalidator.state !== "idle"}
-				onClick={() => void revalidator.revalidate()}
+				onClick={() => startRefresh(revalidate)}
 			>
-				{revalidator.state === "idle" ? "Refresh" : "Refreshing…"}
+				{refreshing ? "Refreshing…" : "Refresh"}
 			</button>
 		</div>
 	);
 };
 
-const AccountNotices = (props: { account: AccountData }) => (
-	<>
-		{props.account.isPurchaseInProgress ? (
-			<Notice
-				title="We're confirming your purchase."
-				body="This can take a minute. Refresh to see your plan."
-			/>
-		) : null}
-		{props.account.isCancelling ? (
-			<Notice
-				title="We're processing your cancellation."
-				body="This can take a minute. Refresh to see the change."
-			/>
-		) : null}
-	</>
-);
+const PurchaseConfirmation = () => {
+	const { revalidate } = useRevalidator();
+	const [delayed, setDelayed] = useState(false);
+	useEffect(() => {
+		const polling = Effect.runFork(
+			Effect.promise(revalidate).pipe(
+				Effect.delay("2 seconds"),
+				Effect.forever,
+				Effect.timeoutOption("1 minute"),
+				Effect.andThen(Effect.sync(() => setDelayed(true))),
+			),
+		);
+		return () => polling.interruptUnsafe();
+	}, [revalidate]);
+
+	return (
+		<>
+			<div role="status">
+				<h1 className="page-title">Confirming your purchase…</h1>
+			</div>
+			{delayed ? (
+				<Notice
+					title="Confirmation is taking longer than usual."
+					body={
+						<>
+							You don't need to check out again. Refresh to check your plan or{" "}
+							<Link to={$path("/support")}>contact support</Link>.
+						</>
+					}
+				/>
+			) : null}
+		</>
+	);
+};
 
 const SignOut = () => (
 	<Form method="POST" action={withQuery(".", { intent: "logout" })}>
@@ -316,15 +343,6 @@ export default function Page() {
 									) {
 										checkoutEvent("checkout-failed", { provider: "paddle", reason: event.name });
 									}
-									if (event.name === CheckoutEventNames.CHECKOUT_COMPLETED) {
-										paddleInstance.Checkout.close();
-										const formData = new FormData();
-										formData.set("priceId", event.data?.items[0]?.price_id ?? "");
-										void submit(formData, {
-											method: "POST",
-											action: withQuery(".", { intent: "checkoutCompleted" }),
-										});
-									}
 								},
 							});
 							setPaddle(paddleInstance);
@@ -335,7 +353,6 @@ export default function Page() {
 		}
 	}, [
 		paddle,
-		submit,
 		account.isSandbox,
 		account.clientToken,
 		account.paymentProvider,
@@ -349,9 +366,11 @@ export default function Page() {
 		}
 		paddle?.Checkout.open({
 			transactionId: checkout.transactionId,
-			settings: paddleCustomerId ? { allowLogout: false } : undefined,
-
 			customer: paddleCustomerId ? { id: paddleCustomerId } : { email: customerDetails.email },
+			settings: {
+				successUrl: checkout.successUrl,
+				allowLogout: paddleCustomerId ? false : undefined,
+			},
 		});
 	}, [checkout, paddle, paddleCustomerId, customerDetails.email]);
 
@@ -404,14 +423,23 @@ export default function Page() {
 		<section className="page">
 			<div className="wrap">
 				<div className="page-head">
-					<h1 className="page-title">
-						{customerDetails.purchases.length ? "Your account" : "Choose a plan"}
-					</h1>
-					<p className="lede">
+					{account.isPurchaseInProgress ? (
+						<PurchaseConfirmation />
+					) : (
+						<h1 className="page-title">
+							{customerDetails.purchases.length ? "Your account" : "Choose a plan"}
+						</h1>
+					)}
+					<p className={account.isPurchaseInProgress ? "small" : "lede"}>
 						You're signed in as <b>{customerDetails.email}</b>.
 					</p>
 				</div>
-				<AccountNotices account={account} />
+				{account.isCancelling ? (
+					<Notice
+						title="We're processing your cancellation."
+						body="This can take a minute. Refresh to see the change."
+					/>
+				) : null}
 				{checkout && "error" in checkout ? <p role="alert">{checkout.error}</p> : null}
 				{customerDetails.purchases.map((purchase) => (
 					<AccountDetails key={purchase.id} account={account} purchase={purchase} />
