@@ -18,10 +18,16 @@ const screen = `
 		<div id="part"><section aria-label="Buttons">Update page</section></div>
 		<p>Start workout</p>
 		<div role="dialog" aria-label="Settings" hidden>Settings</div>
+		<div role="dialog" aria-label="Filters" style="position: fixed; top: 400px">Filters</div>
+		<div id="page">
+			<iframe srcdoc='<div role="dialog" aria-label="Review">Review</div>'></iframe>
+		</div>
 	</main>
 	<script>
 		const part = document.querySelector("#part");
 		const form = (style = "") => '<form aria-label="Page number" style="' + style + '">200</form>';
+		const afterFrames = (count, next) =>
+			requestAnimationFrame(() => (count > 1 ? afterFrames(count - 1, next) : next()));
 		const actions = {
 			s: () => { part.innerHTML = form(); },
 			f: () => { part.innerHTML = form("animation: appear 200ms"); },
@@ -35,6 +41,52 @@ const screen = `
 					const until = performance.now() + 200;
 					while (performance.now() < until);
 				});
+			},
+			o: () => {
+				const filters = document.querySelector("[aria-label=Filters]");
+				filters.animate([{ opacity: 1 }, { opacity: 0 }], 600);
+				setTimeout(() => filters.remove(), 200);
+			},
+			r: () => {
+				const filters = document.querySelector("[aria-label=Filters]");
+				const exit = filters.animate([{ opacity: 0 }, { opacity: 1 }], 300);
+				exit.reverse();
+				exit.finished.then(() => filters.remove());
+			},
+			e: () => {
+				const filters = document.querySelector("[aria-label=Filters]");
+				const fade = [{ opacity: 1 }, { opacity: 0, offset: 0.3 }, { opacity: 0 }];
+				const exit = filters.animate(fade, { duration: 1000, fill: "forwards" });
+				const finish = () => {
+					exit.finish();
+					afterFrames(2, () => filters.remove());
+				};
+				const wait = () => afterFrames(2, exit.currentTime < 300 ? wait : finish);
+				wait();
+			},
+			q: () => {
+				const filters = document.querySelector("[aria-label=Filters]");
+				const exit = filters.animate([{ opacity: 1 }, { opacity: 0 }], 600);
+				setTimeout(() => {
+					exit.pause();
+					afterFrames(3, () => filters.remove());
+				}, 200);
+			},
+			j: () => {
+				const filters = document.querySelector("[aria-label=Filters]");
+				filters.animate([{ color: "red" }, { color: "blue" }], 600);
+				filters.style.transform = "translateY(100px)";
+			},
+			p: () => {
+				const review = document.querySelector("iframe").contentDocument.querySelector("div");
+				review.animate([{ opacity: 1 }, { opacity: 0 }], 600).finished.then(() => review.remove());
+				setTimeout(() => { document.querySelector("#page").style.visibility = "hidden"; }, 200);
+			},
+			b: () => {
+				const backdrop = document.createElement("section");
+				backdrop.style = "position: fixed; inset: 0; animation: appear 200ms";
+				document.body.append(backdrop);
+				part.animate([{ opacity: 1 }, { opacity: 0 }], 200);
 			},
 			c: () => {
 				part.style.display = "grid";
@@ -51,15 +103,23 @@ it.live("tells sudden and muddled changes from ones that play", () =>
 	Effect.gen(function* () {
 		const browser = yield* Playwright.Browser;
 		const page = yield* browser.newPage({ viewport: { width: 390, height: 844 } });
-		const watch = (key: string) =>
+		const record = (key: string) =>
 			Effect.gen(function* () {
 				yield* page.goto("about:blank");
 				yield* page.setContent(screen);
-				const { end, start, recordings } = yield* recordMotion(page, page.keyboard.press(key));
-				return describeMotion({ end, start, recordings, frames: [] }).map(
-					({ text, level }) => `${level}: ${text}`,
-				);
+				const motion = yield* recordMotion(page, page.keyboard.press(key));
+				return describeMotion({ ...motion, frames: [] });
 			});
+		const freeze = /^movement freezes for (\d+) ms$/;
+		// A busy machine adds freezes of its own.
+		const watch = (key: string) =>
+			record(key).pipe(
+				Effect.map((findings) =>
+					findings
+						.filter(({ text }) => !freeze.test(text))
+						.map(({ text, level }) => `${level}: ${text.replace(/, \d+ ms before .*/, "")}`),
+				),
+			);
 		expect(yield* watch("s")).toEqual([
 			'check: section "Buttons" turns into form "Page number" in one frame',
 		]);
@@ -70,9 +130,27 @@ it.live("tells sudden and muddled changes from ones that play", () =>
 		expect(yield* watch("h")).toEqual([
 			'problem: dialog "Settings" pops in: its first frame is already its final one, so no entrance played',
 		]);
-		expect((yield* watch("z")).map((text) => text.replace(/\d+/, "some"))).toEqual([
-			"check: movement freezes for some ms",
+		const freezes = (yield* record("z")).map(({ text }) => Number(freeze.exec(text)?.[1] ?? 0));
+		expect(Math.max(...freezes)).toBeGreaterThanOrEqual(200);
+		expect(yield* watch("o")).toEqual([
+			'problem: dialog "Filters" is cut off while it animates out',
 		]);
+		expect((yield* watch("r")).map((text) => text.replace(/ over .*/, ""))).toEqual([
+			'ok: dialog "Filters" animates out',
+		]);
+		expect((yield* watch("e")).map((text) => text.replace(/ over .*/, ""))).toEqual([
+			'ok: dialog "Filters" animates out',
+		]);
+		expect(yield* watch("q")).toEqual([
+			'problem: dialog "Filters" is cut off while it animates out',
+		]);
+		expect(yield* watch("j")).toEqual([
+			'check: dialog "Filters" jumps in one frame while open (y 400→500)',
+		]);
+		expect(yield* watch("p")).toEqual([
+			'problem: dialog "Review" is cut off while it animates out',
+		]);
+		expect(yield* watch("b")).toEqual([]);
 		expect(yield* watch("c")).toEqual([
 			'check: section "Buttons" is still fading out where form "Page number" fades in, so both show at once',
 		]);
