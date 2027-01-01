@@ -153,6 +153,7 @@ it.effect("keeps all prior pages and continuation when a refresh fails part-way"
 		);
 		yield* Effect.yieldNow;
 		expect(requests[3]).toMatchObject({ refresh: true, param: "new-second" });
+		yield* pagination.fetchNextPage();
 		resume(requests, 3, Effect.fail(new RyotClientError({ reason: "transport" })));
 		yield* Fiber.join(refreshing);
 
@@ -160,6 +161,8 @@ it.effect("keeps all prior pages and continuation when a refresh fails part-way"
 		expect(pagination.snapshot().pageParams).toEqual(previous.pageParams);
 		expect(pagination.snapshot().nextPageParam).toBe(previous.nextPageParam);
 		expect(pagination.snapshot().errorOperation).toBe("refresh");
+		expect(pagination.snapshot().appendQueued).toBe(false);
+		expect(requests).toHaveLength(4);
 		expect(pagination.snapshot().cause).not.toBeNull();
 	}),
 );
@@ -195,6 +198,44 @@ it.effect("retries a failed append with its saved continuation and refresh flag"
 		expect(pagination.snapshot().errorOperation).toBeNull();
 	}),
 );
+
+for (const pending of ["refresh", "failed refresh", "failed append"]) {
+	it.effect(`loads one more page after an update supersedes a ${pending}`, () =>
+		Effect.gen(function* () {
+			const { load, requests } = controlledLoad<string>();
+			const pagination = createPagination({ load, getNextPageParam, initialPageParam: "first" });
+			const starting = yield* Effect.forkChild(pagination.start(), { startImmediately: true });
+			resume(requests, 0, Effect.succeed(page([], "old")));
+			yield* Fiber.join(starting);
+
+			const appending = pending === "failed append";
+			const first = yield* Effect.forkChild(
+				appending ? pagination.fetchNextPage() : pagination.refresh(),
+				{ startImmediately: true },
+			);
+			if (!appending) {
+				yield* pagination.fetchNextPage();
+			}
+			const update = yield* Effect.forkChild(pagination.refresh(), { startImmediately: true });
+			const response =
+				pending === "refresh"
+					? Effect.succeed(page([], "superseded"))
+					: Effect.fail(new RyotClientError({ reason: "transport" }));
+			resume(requests, 1, response);
+			yield* Effect.yieldNow;
+			expect(requests[2]).toMatchObject({ refresh: true, param: "first" });
+			expect(pagination.snapshot().appendQueued).toBe(true);
+			resume(requests, 2, Effect.succeed(page([], "latest")));
+			yield* Effect.yieldNow;
+			expect(requests[3]).toMatchObject({ refresh: false, param: "latest" });
+			resume(requests, 3, Effect.succeed(page([{ id: "new", value: "new" }], null)));
+			yield* Fiber.join(first);
+			yield* Fiber.join(update);
+			expect(pagination.snapshot().pageParams).toEqual(["first", "latest"]);
+			expect(pagination.snapshot().appendQueued).toBe(false);
+		}),
+	);
+}
 
 it.effect("coalesces refresh hints during append and refreshes the updated depth", () =>
 	Effect.gen(function* () {
@@ -346,15 +387,16 @@ it.effect(
 				initialPageParam: null,
 				getNextPageParam: nextPageCursor,
 				load: (after: null | string) =>
-					Effect.sync(() => {
+					Effect.gen(function* () {
 						requests.push(after);
+						yield* Effect.yieldNow;
 						return {
 							items: [revision],
 							pageInfo: {
 								stale,
-								hasMore: true,
-								nextCursor: `next-${revision}`,
+								hasMore: after === null,
 								sourceRevisions: { source: revision },
+								nextCursor: after === null ? `next-${revision}` : null,
 							},
 						};
 					}),
@@ -367,8 +409,13 @@ it.effect(
 			expect(pagination.snapshot().stale).toBe(true);
 			yield* pagination.fetchNextPage();
 			expect(requests).toEqual([null, "next-1"]);
-			yield* pagination.retry();
-			expect(requests).toEqual([null, "next-1", null]);
+			const recovering = yield* Effect.forkChild(pagination.retry(), { startImmediately: true });
+			yield* pagination.fetchNextPage();
+			yield* pagination.fetchNextPage();
+			expect(pagination.snapshot().appendQueued).toBe(true);
+			yield* Fiber.join(recovering);
+			expect(requests).toEqual([null, "next-1", null, "next-2"]);
+			expect(pagination.snapshot().pages).toHaveLength(2);
 			expect(pagination.snapshot().pages[0]?.items).toEqual([2]);
 			expect(pagination.snapshot().stale).toBe(false);
 			stale = true;

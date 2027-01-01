@@ -3,7 +3,10 @@ import { describe, expect, it } from "bun:test";
 import { EntityId } from "@ryot-io/plugin-kit/schema";
 import { assert } from "@ryot-io/testing/assert";
 
-import type { WorkoutEditorDraft } from "../../shared/workout-editor-draft";
+import {
+	encodeWorkoutEditorDraft,
+	type WorkoutEditorDraft,
+} from "../../shared/workout-editor-draft";
 import { exerciseOccurrence, liveDraft, startTime } from "../../tests/client/draft-fixtures";
 import { reconcileWorkoutTimers } from "./actions";
 import {
@@ -222,26 +225,34 @@ const restDraft = (pausedRemainingSeconds?: number) =>
 	});
 
 describe("shiftCountdown", () => {
-	it("moves a running deadline by whole steps and never before now", () => {
+	it("preserves elapsed time when adjusting running and paused rests", () => {
+		const running = shiftCountdown(restDraft(), "restCountdown", "rest", 15, now);
+		expect(running.restCountdown).toMatchObject({
+			durationSeconds: 75,
+			deadline: "2026-10-15T10:00:35.000Z",
+		});
+		const paused = shiftCountdown(restDraft(10), "restCountdown", "rest", 15, now);
+		expect(paused.restCountdown).toMatchObject({ durationSeconds: 75, pausedRemainingSeconds: 25 });
+		const resumed = resumeCountdown(paused, "restCountdown", now + 30000, "rest").draft;
 		expect(
-			shiftCountdown(restDraft(), "restCountdown", "rest", 15, now).restCountdown?.deadline,
-		).toBe("2026-10-15T10:00:35.000Z");
+			shiftCountdown(resumed, "restCountdown", "rest", -15, now + 30000).restCountdown,
+		).toMatchObject({ durationSeconds: 60, deadline: "2026-10-15T10:00:40.000Z" });
+		expect(shiftCountdown(paused, "restCountdown", "rest", -30, now).restCountdown).toBeUndefined();
 		expect(
-			shiftCountdown(restDraft(), "restCountdown", "rest", -30, now).restCountdown?.deadline,
-		).toBe(startTime);
+			shiftCountdown(restDraft(), "restCountdown", "rest", -30, now).restCountdown,
+		).toBeUndefined();
 	});
-
-	it("shifts paused time without going below zero", () => {
-		expect(
-			shiftCountdown(restDraft(10), "restCountdown", "rest", -15, now).restCountdown
-				?.pausedRemainingSeconds,
-		).toBe(0);
-		expect(
-			shiftCountdown(restDraft(10), "restCountdown", "rest", 15, now).restCountdown
-				?.pausedRemainingSeconds,
-		).toBe(25);
+	it("can save a restored rest after shortening it by more than its original duration", () => {
+		let restored = restDraft(120);
+		for (let turn = 0; turn < 5; turn++) {
+			restored = shiftCountdown(restored, "restCountdown", "rest", -15, now);
+		}
+		expect(restored.restCountdown).toMatchObject({
+			durationSeconds: 45,
+			pausedRemainingSeconds: 45,
+		});
+		expect(encodeWorkoutEditorDraft(restored)._tag).toBe("Success");
 	});
-
 	it("leaves the draft unchanged for a replaced countdown", () => {
 		const unchanged = restDraft();
 		expect(shiftCountdown(unchanged, "restCountdown", "other", 15, now)).toBe(unchanged);

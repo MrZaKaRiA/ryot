@@ -57,12 +57,28 @@ export function useEditorScroll(input: {
 				?.getBoundingClientRect();
 			const top = Math.max(viewport.top, header?.bottom ?? viewport.top);
 			const bottom = Math.min(viewport.bottom, dock?.top ?? viewport.bottom);
-			const context = elements.find(({ id }) => id === request.contextId)?.getBoundingClientRect();
-			const targetTop =
-				context !== undefined && bounds.bottom - context.top <= bottom - top - 32
-					? context.top
-					: bounds.top;
-			const sample = [bounds.top, bounds.bottom, top, bottom]
+			const card = elements.find(({ id }) => id === request.contextId);
+			const context = card?.getBoundingClientRect();
+			const available = bottom - top - 32;
+			let targetTop = bounds.top;
+			let targetBottom = bounds.bottom;
+			if (context !== undefined && context.height <= available) {
+				targetTop = context.top;
+				targetBottom = context.bottom;
+			} else if (card && card !== target) {
+				const rows = [...card.querySelectorAll('[role="group"][id^="set-"]')].filter(
+					(row) => !row.closest("[inert]"),
+				);
+				const index = rows.indexOf(target);
+				const next = index === -1 ? undefined : rows[index + 1]?.getBoundingClientRect();
+				if (next && next.bottom - targetTop <= available) {
+					targetBottom = next.bottom;
+				}
+				if (context && targetBottom - context.top <= available) {
+					targetTop = context.top;
+				}
+			}
+			const sample = [targetTop, targetBottom, top, bottom]
 				.map((value) => value.toFixed(1))
 				.join(":");
 			stable = sample === previous ? stable + 1 : 0;
@@ -71,7 +87,7 @@ export function useEditorScroll(input: {
 			if (reduced || (elapsed >= 250 && stable >= 3)) {
 				const offset = revealOffset(
 					{ top: top + 16, bottom: bottom - 16 },
-					{ top: targetTop, bottom: bounds.bottom },
+					{ top: targetTop, bottom: targetBottom },
 				);
 				if (Math.abs(offset) > 1) {
 					scrolled = true;
