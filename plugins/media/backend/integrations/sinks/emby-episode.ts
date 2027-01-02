@@ -1,30 +1,67 @@
-import type { ScriptHost } from "@ryot-io/plugin-backend-sdk/core";
 import { firstPathText, textValue } from "@ryot-io/plugin-backend-sdk/wire";
 import { Effect, Schema } from "@ryot-io/plugin-kit/effect";
 
 import { isNotFound } from "../../lib/host";
 import { recordsValue } from "../../lib/records";
-import { getTmdbAccess, tmdbGet } from "../../lib/vendors/tmdb";
+import {
+	cachedEpisode,
+	findTmdbShowByTvdbEpisode,
+	type FoundEpisode,
+	searchTmdbEpisode,
+} from "../../lib/tmdb-episode";
+import { getTmdbAccess, type TmdbAccess, tmdbGet, type TmdbHost } from "../../lib/vendors/tmdb";
 import { nestedNumber } from "../shared";
-import { cachedShow } from "./shared";
-import { searchTmdbShow, tmdbEpisodeExternalIds } from "./tmdb-episode";
-
-type LookupHost = Pick<
-	ScriptHost,
-	"httpCall" | "getCachedValue" | "setCachedValue" | "getPluginConfig"
->;
-
-const episodeId = (payload: unknown, provider: string) =>
-	firstPathText(payload, [
-		["Item", "ProviderIds", provider],
-		["ProviderIds", provider],
-		[`Provider_${provider}`],
-		[provider],
-	]);
+import { episodeProviderId, episodeTitle, type ShowLookupHost } from "./shared";
 
 const normalizedTitle = (value: unknown) => textValue(value)?.toLowerCase().replaceAll(/\s+/g, " ");
 
-export const findEmbyShow = Effect.fnUntraced(function* (payload: unknown, host: LookupHost) {
+type NamedEpisode = {
+	readonly seriesName: string;
+	readonly episodeName: string;
+	readonly seasonNumber: number;
+	readonly episodeNumber: number;
+};
+
+/** The only TMDB episode with this series name, title and numbers. */
+const findEpisodeByName = Effect.fnUntraced(function* (
+	host: TmdbHost,
+	access: TmdbAccess,
+	{ seriesName, episodeName, seasonNumber, episodeNumber }: NamedEpisode,
+) {
+	const search = yield* tmdbGet(host, "/search/tv", { query: seriesName }, access);
+	if (typeof search["total_pages"] === "number" && search["total_pages"] > 1) {
+		return null;
+	}
+	const matches: FoundEpisode[] = [];
+	for (const show of recordsValue(search["results"])) {
+		const id = textValue(show["id"]);
+		if (
+			!id ||
+			![show["name"], show["original_name"]].some(
+				(name) => normalizedTitle(name) === normalizedTitle(seriesName),
+			)
+		) {
+			continue;
+		}
+		const season = yield* tmdbGet(
+			host,
+			`/tv/${encodeURIComponent(id)}/season/${seasonNumber}`,
+			{},
+			access,
+		).pipe(Effect.catchIf(isNotFound, () => Effect.succeed(null)));
+		const match = recordsValue(season?.["episodes"]).find(
+			(candidate) =>
+				candidate["episode_number"] === episodeNumber &&
+				normalizedTitle(candidate["name"]) === normalizedTitle(episodeName),
+		);
+		if (match) {
+			matches.push({ showId: id, episodeId: textValue(match["id"]) });
+		}
+	}
+	return matches.length === 1 ? (matches[0] ?? null) : null;
+});
+
+export const findEmbyShow = Effect.fnUntraced(function* (payload: unknown, host: ShowLookupHost) {
 	const seriesId = firstPathText(payload, [
 		["Series", "ProviderIds", "tmdb"],
 		["Item", "SeriesProviderIds", "tmdb"],
@@ -35,95 +72,64 @@ export const findEmbyShow = Effect.fnUntraced(function* (payload: unknown, host:
 		["SeriesProvidertmdb"],
 	]);
 	if (seriesId) {
-		return seriesId;
+		return { showId: seriesId };
 	}
-	const tmdbId = episodeId(payload, "tmdb");
-	const imdbId = episodeId(payload, "imdb");
-	const tvdbId = episodeId(payload, "tvdb");
+	const tmdbId = episodeProviderId(payload, "tmdb");
+	const ids = {
+		imdb: episodeProviderId(payload, "imdb"),
+		tvdb: episodeProviderId(payload, "tvdb"),
+	};
 	const seriesName = firstPathText(payload, [
 		["Item", "SeriesName"],
 		["SeriesName"],
 		["Series", "Name"],
 	]);
-	const episodeName = firstPathText(payload, [
-		["Item", "EpisodeTitle"],
-		["Item", "Name"],
-		["EpisodeTitle"],
-		["Name"],
-		["Title"],
-	]);
+	const episodeName = episodeTitle(payload);
 	const seasonNumber = nestedNumber(payload, ["ParentIndexNumber", "SeasonNumber"]);
 	const episodeNumber = nestedNumber(payload, ["IndexNumber", "EpisodeNumber"]);
-	if (!tmdbId && !imdbId && !tvdbId && !(seriesName && episodeName)) {
-		return undefined;
+	if (!tmdbId && !ids.imdb && !ids.tvdb && !(seriesName && episodeName)) {
+		return null;
 	}
 	const cacheKey = `emby-tmdb-episode-show:${yield* Schema.encodeEffect(
 		Schema.fromJsonString(Schema.Unknown),
 	)([
 		tmdbId ?? null,
-		imdbId ?? null,
-		tvdbId ?? null,
+		ids.imdb ?? null,
+		ids.tvdb ?? null,
 		seriesName ?? null,
 		episodeName ?? null,
 		seasonNumber ?? null,
 		episodeNumber ?? null,
 	])}`;
-	return yield* cachedShow(
+	return yield* cachedEpisode(
 		host,
 		cacheKey,
 		false,
 		Effect.fnUntraced(function* () {
 			const access = yield* getTmdbAccess(host);
-			let showId = yield* searchTmdbShow(host, access, {
+			const found: null | FoundEpisode = yield* searchTmdbEpisode(host, access, {
+				ids,
+				tmdbId,
 				seriesName,
 				seasonNumber,
-				episodeId: tmdbId,
-				externalIds: tmdbEpisodeExternalIds(imdbId, tvdbId),
 			});
-			if (
-				!showId &&
+			if (found) {
+				return found;
+			}
+			const named: null | FoundEpisode =
 				!tmdbId &&
 				seriesName &&
 				episodeName &&
 				seasonNumber !== undefined &&
 				episodeNumber !== undefined
-			) {
-				const search = yield* tmdbGet(host, "/search/tv", { query: seriesName }, access);
-				if (typeof search["total_pages"] === "number" && search["total_pages"] > 1) {
-					return undefined;
-				}
-				const matches = new Set<string>();
-				for (const show of recordsValue(search["results"])) {
-					const id = textValue(show["id"]);
-					if (
-						!id ||
-						![show["name"], show["original_name"]].some(
-							(name) => normalizedTitle(name) === normalizedTitle(seriesName),
-						)
-					) {
-						continue;
-					}
-					const season = yield* tmdbGet(
-						host,
-						`/tv/${encodeURIComponent(id)}/season/${seasonNumber}`,
-						{},
-						access,
-					).pipe(Effect.catchIf(isNotFound, () => Effect.succeed(null)));
-					if (
-						recordsValue(season?.["episodes"]).some(
-							(candidate) =>
-								candidate["episode_number"] === episodeNumber &&
-								normalizedTitle(candidate["name"]) === normalizedTitle(episodeName),
-						)
-					) {
-						matches.add(id);
-					}
-				}
-				if (matches.size === 1) {
-					showId = [...matches][0] ?? null;
-				}
-			}
-			return showId;
+					? yield* findEpisodeByName(host, access, {
+							seriesName,
+							episodeName,
+							seasonNumber,
+							episodeNumber,
+						})
+					: null;
+			return named ?? (yield* findTmdbShowByTvdbEpisode(host, access, ids.tvdb));
 		}),
 	);
 });
