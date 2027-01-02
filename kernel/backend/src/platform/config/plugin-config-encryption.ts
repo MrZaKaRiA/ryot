@@ -7,7 +7,7 @@ export type SubkeyCiphertext = {
 	readonly ciphertext: string;
 };
 
-class PluginConfigCryptoError extends Schema.TaggedError<
+export class PluginConfigCryptoError extends Schema.TaggedError<
 	PluginConfigCryptoError,
 	{ readonly brand: unique symbol }
 >()("PluginConfigCryptoError", { message: Schema.String }) {}
@@ -120,7 +120,12 @@ export const createPluginConfigEncryption = (entry: { id: string; key: Uint8Arra
 			Effect.gen(function* () {
 				const nonce = Buffer.from(envelope.nonce, "base64");
 				const ciphertext = Buffer.from(envelope.ciphertext, "base64");
-				if (envelope.keyId !== activeKeyId || nonce.length !== 12 || ciphertext.length < 16) {
+				if (envelope.keyId !== activeKeyId) {
+					return yield* new PluginConfigCryptoError({
+						message: "A retained secret requires an unavailable encryption key",
+					});
+				}
+				if (nonce.length !== 12 || ciphertext.length < 16) {
 					return yield* new PluginConfigCryptoError({
 						message: "Subkey ciphertext authentication failed",
 					});
